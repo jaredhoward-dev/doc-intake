@@ -203,6 +203,8 @@ Read these before trusting it:
 - **`fields --labels` prints label words and header names from an allowlist only.** It names the words before
   a detector hit only when they are common label words (`?` otherwise), and the mail header a hit sits in only
   when it is a standard one (`From`, `Received`, ...); any other `Word:` line shows as `other`.
+  A span cut in pieces (an SSN fused onto an account number) shows as one hit, at the whole span's column and
+  length and as `ssn` or `itin`, so the line never shows where the SSN sits inside the number.
 - **The local-model pass is best-effort and nondeterministic.** It only adds flags or fills fields that are then
   validated; the detectors stay the primary layer.
 - **The approval gate is a speed bump, not a sandbox,** when the assistant runs as the same OS user as the

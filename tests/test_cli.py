@@ -6,7 +6,7 @@ import os
 import stat
 
 import pytest
-from helpers import ACCOUNT, CARD, FAKES, SSN
+from helpers import ACCOUNT, CARD, FAKES, SSN, drop, run
 
 from doc_intake import CFG, cli, llm, places, reader, tasks
 from doc_intake.cli import ConfigError
@@ -497,6 +497,19 @@ def test_privacy_terms_file_removed_after_load(tmp_path, monkeypatch, capsys):
     o = capsys.readouterr()
     assert "privacy_terms_file cannot be read" in o.err and "Traceback" not in o.err
     assert "secret word" not in (o.out + o.err).lower()
+
+
+def test_labels_prints_a_cut_span_once_as_its_ssn(rec, capsys):
+    """An SSN fused onto an account number is cut out of the account's span (account, ssn pieces). fields --labels
+    prints that span once, at its own column and length, as ssn: a line per piece would show where the SSN sits."""
+    fused = "12345" + SSN
+    drop(rec, "acct.txt", f"Example Co\nAcct {fused}\nAmount due $5.00\n")
+    assert run(["fields", "--task", "invoice", "--labels", "inbox/acct.txt"]) == 0
+    out = capsys.readouterr().out
+    hits = [ln for ln in out.splitlines() if ": detector " in ln]
+    assert len(hits) == 1, hits
+    assert " line 2 col 6: detector ssn after " in hits[0] and f"; length {len(fused)};" in hits[0]
+    assert not any(d in out for d in (SSN, SSN.replace("-", ""), "12345", "4086", "531"))
 
 
 def test_labels_names_only_known_mail_headers():

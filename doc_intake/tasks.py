@@ -150,7 +150,7 @@ def cmd_labels(prof, args, out=print):
         out(f"  dates in the redacted text, in order: {', '.join(kinds) or 'none'}; scan's document date: "
             + ("none" if not dd else ("far-future" if dd > soon.isoformat() else "past or near")))
         for pno, text in doc["pages"]:
-            for st, en, kind, _ in detect.find_spans(text):
+            for st, en, kind in labels_hits(detect.find_spans(text)):
                 ls = text.rfind("\n", 0, st) + 1
                 near = text[max(0, st - 60):min(len(text), en + 60)]
                 ln_no = text.count(chr(10), 0, st)
@@ -180,6 +180,37 @@ def cmd_labels(prof, args, out=print):
         uncapped.file_done()
     uncapped.note(out)
     return 0
+
+
+def labels_hits(spans):
+    """For --labels: [(start, end, kind)], one per span. The pieces a span was cut into (a fused SSN cut out of an
+    account number by detect._split_absorbed: _Pieces sharing the span's whole, together covering it exactly) are put
+    back together as the whole span, as ssn or itin when a piece is one: a line per piece would show, by its column
+    and length, where the SSN sits in the number. Any other span, a piece whose group doesn't cover its whole
+    included (_chained's stretches of a chain), is listed as it is."""
+    groups = {}
+    for st, en, kind, tag in spans:
+        if getattr(tag, "whole", None) is not None:
+            groups.setdefault(tag.whole, []).append((st, en, kind))
+
+    def tiles(whole, parts):
+        pos = whole[0]
+        for st, en, _ in parts:
+            if st != pos:
+                return False
+            pos = en
+        return pos == whole[1]
+
+    out, done = [], set()
+    for st, en, kind, tag in spans:
+        whole = getattr(tag, "whole", None)
+        if whole is None or not tiles(whole, groups[whole]):
+            out.append((st, en, kind))
+        elif whole not in done:
+            done.add(whole)
+            kinds = [k for _, _, k in groups[whole]]
+            out.append((whole[0], whole[1], next((k for k in kinds if k in ("ssn", "itin")), kinds[0])))
+    return out
 
 
 def column_below(ftype, lines, i, start, end, most=12):
