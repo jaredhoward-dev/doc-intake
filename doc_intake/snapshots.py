@@ -110,11 +110,20 @@ def locate(page_text, span, words):
 def redaction_boxes(page_text, words):
     """Boxes to black out: every detector span on the page, plus any word a detector flags on its own."""
     out = []
-    for s, e, _kind, _ in detect.find_spans(page_text):
+    spans = detect.find_spans(page_text)
+    for s, e, _kind, _ in spans:
         b = locate(page_text, (s, e), words)
         if b:
             out.append(b)
-        # the same digits elsewhere in the word list (a different reading order) are blacked out too
+    # the same digits elsewhere in the word list (a different reading order) are blacked out too; spans that touch
+    # (a fused SSN cut out of an account span) are one stretch here, so a word holding all of it still matches
+    runs = []
+    for s, e, _kind, _ in spans:
+        if runs and s <= runs[-1][1]:
+            runs[-1][1] = max(runs[-1][1], e)
+        else:
+            runs.append([s, e])
+    for s, e in runs:
         for w in words:
             if page_text[s:e].strip() and w[0] and len(w[0]) >= 4 and w[0] in page_text[s:e]:
                 out.append(w[1:])

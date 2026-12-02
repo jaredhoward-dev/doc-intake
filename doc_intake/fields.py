@@ -706,7 +706,9 @@ class Extraction:
                 return True
             value, span = m.group(0), (m.start(), m.end())
         if span and any(span[0] < e and s < span[1] for s, e, _, _ in spans):
-            s, e, k = next((s, e, k) for s, e, k, _ in spans if span[0] < e and s < span[1])
+            hit = [(s, e, k) for s, e, k, _ in spans if span[0] < e and s < span[1]]
+            # an SSN or ITIN among them is the one counted (a fused SSN cut out of an account span sits beside it)
+            s, e, k = next((h for h in hit if h[2] in ("ssn", "itin")), hit[0])
             if (page, s, e) not in self.dropped_at:  # several labels or rules can reach the same value
                 self.dropped_at.add((page, s, e))
                 self.dropped[k] = self.dropped.get(k, 0) + 1
