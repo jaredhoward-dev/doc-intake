@@ -115,9 +115,13 @@ def test_hides_at_least_what_round_five_hid():
     texts += ["DL 12345" + s2 + j + s1 for j in ("-", " ", "")]
     texts += ["DL 12345" + s2 + "-" + ITIN, "DL 12345" + s2 + "-" + s1 + "-" + s3, "DL " + s2 + "-" + s1 + "-" + s3,
               "DL 12345678901-" + s2 + "-" + s1, "Driver license 12345" + s2 + "-" + s1 + " end"]
+    # seeds: IDs with letters a re-scan hides (the letters must be covered too), and a chain past the 3-pass cap
+    texts += ["Passport " + s2 + " D1234567-D1234567", "DL " + s2 + " D1234567 AB123456 ",
+              "Driver license 12345 D1234567 D1234567 ", "DL 12345" + s2 + "-" + s1 + "-" + s3 + "-" + ITIN]
     texts += list(_corpus(3000))
     for text in texts:
         digits = [k for k, ch in enumerate(text) if ch.isdigit()]
+        alnum = [k for k, ch in enumerate(text) if ch.isalnum()]
         spans = detect.find_spans(text)
         # sorted and non-overlapping, so a cut span's pieces tile what it covered
         assert all(s < e for s, e, _, _ in spans), ("empty span", text)
@@ -128,8 +132,8 @@ def test_hides_at_least_what_round_five_hid():
 
         red, _, kept = detect._redact_map(text)
         kept = set(kept)
-        # every digit redact hides, find_spans covers too (its re-scans' finds included: _rescanned)
-        assert all(new_cov[k] for k in digits if k not in kept), ("find_spans short of redact", text)
+        # every letter and digit redact hides, find_spans covers too (its re-scans' finds included: _rescanned)
+        assert all(new_cov[k] for k in alnum if k not in kept), ("find_spans short of redact", text)
         old_kept = _frozen_redact_kept(text)
         assert all(k in old_kept for k in digits if k in kept), ("redact", text)
         # and, without trusting the tracking: the digits left showing are a subsequence of those the frozen copy left
