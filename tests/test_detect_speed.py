@@ -59,6 +59,36 @@ def test_many_fused_ssns_under_account_tags_are_fast():
     assert took < 2 * BOUND_S, f"redact took {took:.1f}s"
 
 
+
+def test_a_long_dash_joined_chain_is_fast():
+    # 10k SSN shapes joined by dashes after a license value's cut run (about 120 kB, one run): redact's passes reach
+    # three links, and the chain rule hides the rest in one sweep; iterating passes to a fixed point would take one
+    # pass per link (quadratic). Measured near 1.0 s for each, linear in the links
+    n = 10000
+    shapes = ["273" + "-81-" + "6495", "531" + "-72-" + "4086", "912" + "-70-" + "1234"]  # made up, built at run time
+    page = "DL 12345" + "-".join(shapes[i % 3] for i in range(n)) + " end"
+    (red, c), took_r = _timed(detect.redact, page)
+    assert not any(ch.isdigit() for ch in red)
+    assert c["ssn"] + c["itin"] == n
+    assert took_r < BOUND_S, f"redact took {took_r:.1f}s"
+    spans, took = _timed(detect.find_spans, page)
+    assert detect.counts(spans) == c
+    assert took < BOUND_S, f"find_spans took {took:.1f}s"
+
+
+def test_many_short_chains_are_fast():
+    # 5k lines of a four-link chain after a license value's cut run (about 360 kB; redact near 1.7 s, linear in the
+    # lines): each line's fourth shape is hidden by the chain rule, past redact's three passes
+    n = 5000
+    a, b, d = "273" + "-81-" + "6495", "531" + "-72-" + "4086", "912" + "-70-" + "1234"  # made up, built at run time
+    page = "\n".join(f"DL 12345{a}-{b}-{a}-{d} Total $1.00 Invoice INV-{i}" for i in range(n))
+    (red, c), took_r = _timed(detect.redact, page)
+    assert c == {"drivers-license": 3 * n, "ssn": 3 * n, "itin": n} and d not in red and "1234 " not in red
+    assert took_r < 2 * BOUND_S, f"redact took {took_r:.1f}s"
+    spans, took = _timed(detect.find_spans, page)
+    assert detect.counts(spans) == c
+    assert took < 1.5 * took_r + 0.5, f"find_spans took {took:.1f}s against redact's {took_r:.1f}s"
+
 def test_email_scan_matches_the_regex():
     texts = ["someone@example.com", "Mail someone@example.com, other.one+tag@mail.example.org.",
              "a.b@c.de.fg", "..x@y.co", "-@a.bc", "_x@y.zz", "é1@x.co", "x@y", "x@@y.co", "x@y.co@z.org",
@@ -96,9 +126,11 @@ def test_ordinary_text_is_unchanged():
 
 
 def test_many_shapes_after_a_cut_run_are_fast():
-    # 20k lines of a license value that takes one SSN shape and stops at the dash before a second (about 1 MB): the
-    # second only matches in redact's re-scans, and find_spans now covers it from those re-scans
-    n = 20000
+    # 10k lines of a license value that takes one SSN shape and stops at the dash before a second (about 600 kB): the
+    # second only matches in redact's re-scans, and find_spans now covers it from those re-scans. Halved from 20k lines
+    # (redact took about 3.2 s there on a CI-class runner, thin against its bound); the bound on find_spans is a ratio,
+    # so the page's size is not what it tests
+    n = 10000
     a, b = "273" + "-81-" + "6495", "531" + "-72-" + "4086"  # made up, built at run time
     page = "\n".join(f"DL 12345{a}-{b} Total $1.00 Invoice INV-{i}" for i in range(n))
     spans, took = _timed(detect.find_spans, page)
@@ -107,6 +139,6 @@ def test_many_shapes_after_a_cut_run_are_fast():
     assert c == {"drivers-license": n, "ssn": 2 * n} and b not in red
     assert took_r < 2 * BOUND_S, f"redact took {took_r:.1f}s"
     # find_spans replays redact's passes (_rescans) on top of its own scan, so it costs about what redact costs (both
-    # measured near 2.9 s here, ratio about 1): bounded by redact's time on the same page, which a slow runner slows
+    # measured near 1.6 s here, ratio about 0.9): bounded by redact's time on the same page, which a slow runner slows
     # alike, with room for noise; a quadratic step in either still fails redact's bound above
     assert took < 1.5 * took_r + 0.5, f"find_spans took {took:.1f}s against redact's {took_r:.1f}s"
