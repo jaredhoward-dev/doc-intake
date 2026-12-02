@@ -1166,3 +1166,38 @@ def test_a_chain_after_another_label_stays(label, links):
     # only an SSN or taxpayer-ID label reaches a chain: after any other label it is read as an ID and stays, as before
     text = label + "-".join(links) + " end"
     assert detect.find_spans(text) == [] and detect.redact(text) == (text, {})
+
+
+@pytest.mark.parametrize("gap", [" " * 8, " " * 30, "\t", ": \t  ", " " * 46])
+def test_a_column_gap_after_the_label_still_reaches_the_chain(gap):
+    # pdftotext -layout puts a wide column gap between a label and its value: up to 40 spaces or tabs, plus the label's
+    # own 6 other non-word characters, still reach the chain (46 spaces is the limit)
+    _chain_hides_every_shape("SSN" + gap + "-".join([_BAD, _A, _B]) + " end", [_A, _B])
+
+
+def test_a_gap_past_the_limit_stays():
+    # a Limit, pinned (docs/engine.md): 47 spaces is past 40 plus 6, and the chain reads as an unlabelled ID
+    text = "SSN" + " " * 47 + "-".join([_BAD, _A]) + " end"
+    assert detect.find_spans(text) == [] and detect.redact(text) == (text, {})
+
+
+@pytest.mark.parametrize("label", ["SSN 12345", "Tax ID: 98765", "SSN:  12"])
+def test_a_label_before_digits_fused_onto_an_invalid_first_shape(label):
+    # the label reaches a chain whose first shape is fused onto a short run (SSN 12345 then 000-12-3456-...): the run
+    # is hidden as a number with the invalid link, neither counted, and every valid link is hidden and counted once
+    text = label + "-".join([_BAD, _A, _B]) + " end"
+    _chain_hides_every_shape(text, [_A, _B])
+    assert detect.redact(text) == (label.rstrip("0123456789") + "[NUMBER][NUMBER]-[SSN]-[SSN] end", {"ssn": 2})
+
+
+@pytest.mark.parametrize("head", ["CONTINUED ", "Martin ", "RETINA ", "Ref 12345"])
+def test_a_word_holding_tin_is_no_label(head):
+    # TIN only as a whole word: CONTINUED, Martin and RETINA hold it inside, and a run after another label stays
+    text = head + "-".join([_BAD, _A]) + " end"
+    assert detect.find_spans(text) == [] and detect.redact(text) == (text, {})
+
+
+@pytest.mark.parametrize("label", ["Tax ID\n", "SSN\n\n", "SSN:\n" + " " * 12])
+def test_a_newline_after_the_label_reaches_the_chain(label):
+    # on purpose: a value on the line under its label is still the label's (the label's 6 non-word characters)
+    _chain_hides_every_shape(label + "-".join([_BAD, _A]) + " end", [_A])

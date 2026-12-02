@@ -122,6 +122,11 @@ def test_hides_at_least_what_round_five_hid():
     bad = _ssn("000", "12", "3456")
     for head in ("SSN: ", "ssn # ", "Social Security No. ", "TIN ", "Tax ID: ", "ITIN ", "Ref ", "Order # ", "Tel "):
         texts += [head + bad + "-" + s2 + "-" + s1, head + bad + "-" + bad + "-" + s2 + " end"]
+    # seeds: a column gap after the label (to the limit and past it), a label before digits fused onto the invalid
+    # first shape, words holding TIN, and a newline after the label
+    for head in ("SSN:" + " " * 8, "SSN:" + " " * 30, "SSN\t", "SSN" + " " * 46, "SSN" + " " * 47, "SSN 12345",
+                 "Ref 12345", "CONTINUED ", "Martin ", "RETINA ", "Tax ID\n", "SSN\n\n"):
+        texts += [head + bad + "-" + s2 + "-" + s1, head + bad + "-" + s2 + " end"]
     texts += list(_corpus(3000))
     for text in texts:
         digits = [k for k, ch in enumerate(text) if ch.isdigit()]

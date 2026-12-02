@@ -179,7 +179,11 @@ Read these before trusting it:
   more passes, which would cost one pass per link); each shape counts once (`ssn`, `itin`). An invalid shape in the
   chain (`000-12-3456`) does not end it: its digits are hidden as a number and not counted. A chain that starts a
   few characters after an SSN, social security, ITIN, TIN or tax ID label (the fused-shape label) counts as reached,
-  so one whose first shape is invalid (which gets no span of its own) is hidden too. A chain nothing reaches
+  so one whose first shape is invalid (which gets no span of its own) is hidden too. For a chain the gap may also hold
+  a column gap (`pdftotext -layout`): up to 40 spaces or tabs, plus the label's own 6 other non-word characters
+  (a newline after the label counts, on purpose); past that the chain reads as an unlabelled ID. Short digits (up to
+  19) the chain's first shape is fused onto after such a label (`SSN 12345` then the chain) are hidden with it as a
+  number, not counted. The label is a whole word: `CONTINUED`, `Martin` or `RETINA` is none. A chain nothing reaches
   into stays, as other dash-joined IDs do (below), and so does one after any other label (`Ref`, `Order #`,
   `Tel`). A chain ends at anything but a single dash: past a space or a double dash the shapes are a separate value: one shape after a space is still an SSN, but one after a double dash,
   or a dash-joined run of them after either that nothing reaches into, shows. Each kind
