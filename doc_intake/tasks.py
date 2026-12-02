@@ -81,6 +81,7 @@ def _apply_model(prof, wanted, cands, records, plans, dropped, src_of_page, page
     """Keep the local model's candidates for the fields asked for; a sensitive one is dropped and counted once per
     hidden value (fields.value_drop_key), sharing seen with the extraction of the same document."""
     seen = set() if seen is None else seen
+    spans = {}  # page -> find_spans, filled on the first sensitive value on that page
     allowed = {(f["group"], f["name"]): f["type"] for f in prof.get("fields", [])}
     want = {(w["group"], w["plan"], w["field"]) for w in wanted}
     added = 0
@@ -95,7 +96,7 @@ def _apply_model(prof, wanted, cands, records, plans, dropped, src_of_page, page
         value = fx.normalize(ftype, value)
         kind = fx.sensitive(value, field)
         if kind:
-            fx.count_drop(dropped, seen, *fx.value_drop_key(pages, pno, value, kind))
+            fx.count_drop(dropped, seen, *fx.value_drop_key(pages, pno, value, kind, spans))
             continue
         records.append({"group": g, "plan": plan, "row": None, "field": field, "value": value,
                         "file": src_of_page, "page": pno, "label": "local model"})
