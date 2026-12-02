@@ -1,9 +1,9 @@
 """The detector hides at least what the round-5 detector (tests/_detect_r5.py, frozen at 0ffa68e) hid.
 
-Over a seeded corpus of fake texts (cards, SSNs and ITINs labelled or glued into digit runs, long numbers, dates,
-account, license and SSN labels, every joiner), every digit the frozen copy hid, through find_spans alone or through
-redact's re-scans, is hidden by doc_intake.detect too, and no last-four tag shows a digit of a valid SSN shape. All
-values are fake: test card numbers, and SSN shapes built at run time.
+Over a seeded corpus of fake texts (cards, SSNs and ITINs labelled, glued or fused into digit runs, long numbers,
+dates, account, license and SSN labels, every joiner), every digit the frozen copy hid, through find_spans alone or
+through redact's re-scans, is hidden by doc_intake.detect too, and no last-four tag shows a digit of a valid SSN
+shape. All values are fake: test card numbers, and SSN shapes built at run time.
 """
 import hashlib
 import pathlib
@@ -18,7 +18,7 @@ def _ssn(area, group, serial):
     return area + "-" + group + "-" + serial
 
 
-SSNS = [_ssn("273", "81", "6495"), _ssn("078", "05", "1120"), _ssn("123", "45", "6789")]
+SSNS = [_ssn("273", "81", "6495"), _ssn("518", "34", "2967"), _ssn("123", "45", "6789")]
 ITIN = _ssn("912", "70", "1234")
 PIECES = SSNS + [ITIN, _ssn("666", "45", "6789"), "4111-1111-1111-1111", "4111111111111111", "5555 5555 5555 4444",
                  "4111-1111-1111-1112", "4111 1111 1111 1111 912", "12345678901", "9999999999", "1234567890",
@@ -39,12 +39,14 @@ def _corpus(n, seed=20301121):
             if rng.random() < 0.35:
                 parts.append(rng.choice(LABELS))
             r = rng.random()
-            if r < 0.3:  # a run with an SSN glued into it, beside a card or a long number, with or without a tail
+            if r < 0.3:  # a run with an SSN glued into it (by a dash, or fused with no separator), beside a card or a
+                # long number, with or without a tail
                 ssn = rng.choice(SSNS + [ITIN])
                 run = rng.choice(["4111-1111-1111-1111", "4111 1111 1111 1111", "12345678901", "9999999999",
-                                  "4111-1111-1111-1112", "5555-5555-5555-4444"])
+                                  "4111-1111-1111-1112", "5555-5555-5555-4444", "1234567890", "4111111111111111"])
+                glue = rng.choice(["-", "-", ""])
                 tail = rng.choice(["", "-12", "-30722", "--12", " -12", "-4111-1111", "/1234", "-12.50", "-01/02/1990"])
-                parts.append((run + "-" + ssn if rng.random() < 0.6 else ssn + "-" + run) + tail)
+                parts.append((run + glue + ssn if rng.random() < 0.6 else ssn + glue + run) + tail)
             elif r < 0.85:
                 parts.append(rng.choice(PIECES))
             else:
@@ -166,6 +168,39 @@ def test_reported_shapes_hide_at_least_what_round_five_hid():
     # a decimal after the SSN is left whole, not cut into a hidden number and a visible .50
     red, _ = detect.redact("SSN: " + _s() + "-12.50/3.00")
     assert red == "SSN: [SSN]-12.50/3.00", red
+
+
+FUSED_RUNS = ["4111-1111-1111-1111", "4111 1111 1111 1111", "4111111111111111", "5555-5555-5555-4444", "1234567890",
+              "12345678901", "3782-822463-10005"]
+
+
+def test_fused_ssns_leave_no_digit_and_no_tag_digit():
+    # an SSN fused with no separator onto a card or a long number, before or after it, labelled or not, with a tail:
+    # no digit of the SSN shows after redact, none sits in a last-four tag, and find_spans covers every one of them
+    rng = random.Random(27381)
+    cases = 0
+    for ssn in SSNS + [ITIN]:
+        for run in FUSED_RUNS:
+            for before in (False, True):
+                for label in ("", "Acct ", "Card ", "Ref ", "SSN: ", "Member ID "):
+                    tail = rng.choice(["", "-end", " end", "-12", "/1234", "-4111-1111"])
+                    body = ssn + run if before else run + ssn
+                    text = label + body + tail
+                    at = text.index(ssn)
+                    pos = set(range(at, at + len(ssn))) - {at + 3, at + 6}
+                    red, _, kept = detect._redact_map(text)
+                    assert not pos.intersection(kept), ("redact", text, red)
+                    spans = detect.find_spans(text)
+                    covered = _covered(spans, len(text))
+                    assert all(covered[k] for k in pos), ("find_spans", text)
+                    for s, e, _, tag in spans:  # no last-four tag takes a digit of the SSN
+                        if "last4:" in tag:
+                            last4 = [k for k in range(s, e) if text[k].isdigit()][-4:]
+                            assert not pos.intersection(last4), (text, tag)
+                    for t in re.findall(r"last4:(\d{4})", red):  # in redact, only the run's own last four could show
+                        assert t == re.sub(r"\D", "", run)[-4:], ("redact tag", text, red)
+                    cases += 1
+    assert cases == 4 * len(FUSED_RUNS) * 2 * 6
 
 
 def test_tag_free_digits_strips_last_four_tags():

@@ -153,12 +153,17 @@ Read these before trusting it:
   4-digit groups they are hidden when they start with a card issuer prefix (an expiry-shaped neighbour goes with
   them), so IDs like `5100 0042 0017 0003 0001` or `4111-1111-1111-1112-0001` lose their first sixteen digits,
   while `2030-0042-0017-0003-0001` stays clean. An SSN-shaped `ddd-dd-dddd` group glued by a dash to a run that
-  holds a card, such a number or a plain number of 10+ digits is hidden as an SSN. These additions sit on top of
+  holds a card, such a number or a plain number of 10+ digits is hidden as an SSN. A valid `ddd-dd-dddd` shape
+  fused with no separator onto other digits (`1234567890` then the SSN, or the SSN then `1111111111`) is hidden as
+  an SSN when the run it is fused onto holds 6+ digits or another span already reaches into it, and that run (up to
+  19 digits) is hidden as a number; a shorter run with nothing reaching in (`12345` then the SSN, a part number)
+  is left alone. These additions sit on top of
   the round-5 detector, kept whole: every span it made, and every re-scan of redact, stays, so the detector hides
   at least what it hid (`tests/test_detect_differential.py` checks this against a frozen copy). In other
   dash-joined IDs, after an expiry (`12/29-`) or a date, after a double dash, a number under 10 digits or bare
   4-digit groups, an SSN-shaped group is left alone, and digits joined to an SSN by a dash stay unless another span
-  takes them. An account or card tag whose value holds or runs into a valid `ddd-dd-dddd` shape shows no digits.
+  takes them. An account or card tag whose value holds or runs into a valid `ddd-dd-dddd` shape (fused or not)
+  shows no digits.
   A card tag shows the last four digits only
   when they are unambiguous: when overlapping Luhn-valid stretches in one run end at different groups, or a
   19-digit card's first sixteen are a card too, the tag is a plain `[CARD]`, since the last four could belong to a

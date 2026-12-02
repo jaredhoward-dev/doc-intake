@@ -5,11 +5,14 @@ e-mail's local part from every start, and every candidate checked against every 
 a small fraction of it, so a slow CI runner still passes and a quadratic regression still fails.
 """
 import random
+import re
 import time
 
 from doc_intake import detect
 
 BOUND_S = 3.0
+# the e-mail pattern detect._email_spans reproduces in linear time, as its reference
+EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 
 
 def _timed(fn, *args):
@@ -26,7 +29,7 @@ def test_email_on_a_long_run_without_an_at_sign_is_fast():
     assert took < BOUND_S, f"find_spans took {took:.1f}s"
     glued = page[:-4] + "@example.com"  # the same run as one huge local part: still one e-mail, found once
     spans, took = _timed(detect._email_spans, glued)
-    assert spans == [m.span() for m in detect._EMAIL.finditer(glued)] and len(spans) == 1
+    assert spans == [m.span() for m in EMAIL.finditer(glued)] and len(spans) == 1
     assert took < BOUND_S
 
 
@@ -50,7 +53,7 @@ def test_email_scan_matches_the_regex():
     alpha = "ab1Z9._%+-@ é\n:x"
     texts += ["".join(rng.choice(alpha) for _ in range(rng.randint(1, 40))) for _ in range(5000)]
     for t in texts:
-        assert detect._email_spans(t) == [m.span() for m in detect._EMAIL.finditer(t)], repr(t)
+        assert detect._email_spans(t) == [m.span() for m in EMAIL.finditer(t)], repr(t)
 
 
 def test_overlap_index_matches_brute_force():

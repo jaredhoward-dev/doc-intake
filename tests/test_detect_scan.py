@@ -412,6 +412,41 @@ def test_ssn_shaped_group_beside_a_number_without_a_card(text, want_red, want_co
 
 
 @pytest.mark.parametrize("text,want_red,want_counts", [
+    # an SSN fused with no separator onto a card or a long number: the round-5 spans cut through it (a long number or
+    # an account ran on into the area, the group and serial stayed, or the account tag showed SSN digits). Now the
+    # shape is hidden as the SSN and the run it is fused onto as a number, and a tag that reaches into it shows no
+    # digits.
+    ("4111-1111-1111-1111{ssn}-end", "[NUMBER]-[SSN]-end", {"long-number": 1, "ssn": 1}),
+    ("Card 4111 1111 1111 1111{ssn} end", "Card [NUMBER]-[SSN] end", {"long-number": 1, "ssn": 1}),
+    ("Acct 1234567890{ssn}", "Acct [ACCOUNT]-[SSN]", {"account": 1, "ssn": 1}),
+    ("{ssn}1111111111", "[SSN]-[NUMBER]", {"ssn": 1, "long-number": 1}),
+    ("{ssn}4111-1111-1111-1111 end", "[SSN][NUMBER] end", {"ssn": 1, "long-number": 1}),
+    # a short run, but an account span already reaches into the SSN: all of it goes, under a digitless tag
+    ("Acct 12345{ssn}", "Acct [ACCOUNT]", {"account": 1}),
+    # a short run with no span reaching in (a part number) is left as it is
+    ("Item 12345{ssn} Price 12.50", "Item 12345{ssn} Price 12.50", {}),
+])
+def test_ssn_fused_onto_a_number(text, want_red, want_counts):
+    text = text.format(ssn=SSN)
+    red, c = detect.redact(text)
+    assert red == want_red.format(ssn=SSN) and c == want_counts, red
+    if want_counts:  # no digit of the SSN shows, and find_spans covers every one in a single pass
+        assert not any(p in red for p in SSN.split("-")), red
+        at = text.index(SSN)
+        spans = detect.find_spans(text)
+        assert all(any(s <= k < e for s, e, _, _ in spans) for k in range(at, at + len(SSN)) if text[k].isdigit())
+        assert not any("last4" in tag for _, _, _, tag in spans)
+
+
+@pytest.mark.parametrize("line", [
+    "Total $12.50 Qty 3 Part 4521-88 Exp 12/29 on 2030-01-05",
+    "Order 2030-0042-0017 Total 1,234.56 SKU 12345-67 Tax 3.00",
+])
+def test_fused_ssn_check_leaves_receipt_lines_clean(line):
+    assert detect.redact(line) == (line, {}) and detect.find_spans(line) == []
+
+
+@pytest.mark.parametrize("text,want_red,want_counts", [
     # the license value (16 characters at most) runs into the SSN; redact re-scans and the label finds the rest, as
     # it did in round 5, which find_spans and redact now keep whole
     ("Driver license {ssn}-4111-1111 4111111111111111", "Driver license [SSN]-[DRIVERS-LICENSE] [CARD-last4:1111]",
