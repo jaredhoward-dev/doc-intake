@@ -248,7 +248,8 @@ def _is_word(ch):
 
 
 def _email_spans(text):
-    """[(start, end)] of what _EMAIL.finditer matches, in linear time. The regex retries its local part from every
+    r"""[(start, end)] of what the regex \b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b matches, in linear
+    time (tests/test_detect_speed.py checks the two agree). That regex retries its local part from every
     start in a long run with no @ (quadratic: about a minute on 100k dash-joined digit groups); here each @ is found
     once, its local part is the run of local characters before it (back to the previous match), and the match starts
     at the leftmost word boundary in that run, as the regex's leftmost match would."""
@@ -560,8 +561,9 @@ def _base_find_spans(text, info=None):
 # ---------------------------------------------------------------- additions on top of the round-5 resolution
 # find_spans and redact keep every span the round-5 resolution made (_base_find_spans, and redact's re-scans of
 # its output), so they hide at least what it hid, and only add to it: SSNs glued into a run with a card or a long
-# number are hidden where the round-5 spans left their digits, and a card or account tag shows no digits where they
-# could be an SSN's or a neighbouring group's. Nothing it made is clipped or dropped, so no digit it hid can show.
+# number (by a dash, or fused with no separator: _fused_ssns) are hidden where the round-5 spans left their digits,
+# and a card or account tag shows no digits where they could be an SSN's or a neighbouring group's.
+# Nothing it made is clipped or dropped, so no digit it hid can show.
 
 
 def _card_stretch_ok(piece):
@@ -613,6 +615,72 @@ class _Spans:
 
 
 _SSN_INSIDE = re.compile(r"(?<!\d)(\d{3})-(\d{2})-(\d{4})(?!\d)")
+_SSN_ANY = re.compile(r"(\d{3})-(\d{2})-(\d{4})")  # no edges: two such shapes can't overlap, so finditer sees all
+_FUSED_MIN = 6  # digits a fused neighbour run needs on its own; short part numbers (12345273-81-6495) stay
+_FUSED_RUN = 19  # digits of the neighbour run hidden with a fused SSN, at most (the longest card)
+
+
+def _run_reach(text, k, step):
+    """(digits, last index) of the run of digits and single space, dash or dot separators from the digit text[k]
+    onwards (step -1: leftwards), stopping after _FUSED_RUN digits."""
+    n, last = 0, k
+    while 0 <= k < len(text) and n < _FUSED_RUN:
+        if text[k].isdigit():
+            n, last = n + 1, k
+        elif not (text[k] in " .-" and 0 <= k + step < len(text) and text[k + step].isdigit()):
+            break
+        k += step
+    return n, last
+
+
+def _fused_ssns(text, base):
+    """Sorted, non-overlapping [(start, end, kind)] for valid ddd-dd-dddd shapes fused with no separator onto other
+    digits (a card or an account number, then the SSN: 1234567890273-81-6495, or 273-81-64951111111111): the shape as
+    its kind, and the digits of the run it is fused onto as long-number. Neither _SSN_DASHED nor _glued_ssns sees
+    these, and the round-5 spans cut through them, leaving SSN digits in the text or under a neighbour's last-four
+    tag. A shape counts when a run it is fused onto holds _FUSED_MIN digits, or a round-5 span (base) already reaches
+    into it: hiding the rest then only adds to what was hidden. The neighbour run is hidden too (up to _FUSED_RUN
+    digits), since where it ends and the SSN starts is read off the dashes alone; find_spans adds only the digits the
+    round-5 spans left showing."""
+    taken, ssns, runs = None, [], []
+    for m in _SSN_ANY.finditer(text):
+        s, e = m.span()
+        k = ssn_kind(*m.groups())
+        left = s > 0 and text[s - 1].isdigit()
+        right = e < len(text) and text[e].isdigit()
+        if not k or not (left or right):
+            continue
+        lr = _run_reach(text, s - 1, -1) if left else (0, s)
+        rr = _run_reach(text, e, 1) if right else (0, e - 1)
+        strong = max(lr[0], rr[0]) >= _FUSED_MIN
+        if not strong:
+            if taken is None:
+                taken = _Spans((bs, be) for bs, be, _, _ in base)
+            strong = bool(taken.overlapping(s, e))
+        if strong:
+            ssns.append((s, e, k))
+            if left:
+                runs.append((lr[1], s))
+            if right:
+                runs.append((e, rr[1] + 1))
+    # the neighbour runs, merged, without any SSN shape (glued or fused) in them, trimmed to their digits
+    cut = _Spans([(s, e) for s, e, _ in ssns] + [(m.start(), m.end()) for m in _SSN_INSIDE.finditer(text)
+                                                  if ssn_kind(*m.groups())])
+    merged = []
+    for a, z in sorted(runs):
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], z)
+        else:
+            merged.append([a, z])
+    out = list(ssns)
+    for a, z in merged:
+        pos = a
+        for ts, te in cut.overlapping(a, z) + [(z, z)]:
+            m = re.search(r"\d(?:.*\d)?", text[pos:min(ts, z)]) if pos < ts else None
+            if m:
+                out.append((pos + m.start(), pos + m.end(), "long-number"))
+            pos = max(pos, te)
+    return sorted(out)
 
 
 def _digitless(kind, s, e, text, quiet, overlong, in_ssn):
@@ -639,7 +707,7 @@ def _context(text):
     """(round-5 spans, glued SSNs, quiet, overlong) for text."""
     info = {}
     base = _base_find_spans(text, info)
-    glued = _glued_extra(text, info["cards"])
+    glued = sorted(_glued_extra(text, info["cards"]) + _fused_ssns(text, base))
     return base, glued, _Spans(info["quiet"]), _Spans(_overlong_cards(text, info["cards"]))
 
 
