@@ -75,7 +75,9 @@ same value, read back from the page at the rejected spot, whatever label or spot
 changed, so a rejection never moves another field's value, and a record on a detector's region is still dropped and
 counted as fields does: one hidden value (a detector span, or the span a fused SSN was cut from) counts once per
 document, however many fields, records or local-model candidates reach it, as an `ssn` or `itin` when it holds
-one. The other documents' values are carried over unchanged, and
+one (after `wrong` the count can be off for a value only the local model reached: `wrong` runs no model, so
+`fields --replaces --llm` recounts; see docs/followups.md). The other documents' values are carried over
+unchanged, and
 values the local model filled for that document are kept unless marked (`wrong` runs no model). The result is a
 new, unapproved task: it overwrites an unapproved task in place, and an approved one is kept, marked superseded
 and replaced by a `-vN` file, exactly as `fields --replaces` does. Approval never carries over: the user previews

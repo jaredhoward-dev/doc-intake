@@ -19,7 +19,10 @@ Known gaps, each with what was seen. Fake data only in any example.
   3-2-4 tail (`Tracking 9400111899-12-3456`), or a part number made of 3-2-4 groups is hidden as an SSN and its
   field dropped. Still showing: a year-month stub (`2030-01-1234567890`), a chain of invalid shapes only, and a lone
   shape after a double dash or other dash-joined IDs (docs/engine.md, Limits).
-- **`wrong` can miscount a value the local model reached.** `fields --llm` counts a hidden value once per
+  Kept as they are, also decided: a dashed tracking number with a valid 3-2-4 tail is hidden as an SSN, and a
+  sales-tax ID written as `ddd-dd-dddd` counts as `ssn` and its field is dropped (sole proprietors often use the
+  SSN there). Don't reopen these without a new reason.
+- **`wrong` can miscount a value the local model reached (decided: accepted as a documented limit).** `fields --llm` counts a hidden value once per
   document, so a model candidate on a value the extractor already counted adds nothing. `wrong` re-runs only the
   extractor and swaps its old count for its new one: if the re-run no longer reaches that value, the total loses
   it (pinned in `tests/test_wrong.py`), and if it newly reaches a value only the model counted, the total counts
