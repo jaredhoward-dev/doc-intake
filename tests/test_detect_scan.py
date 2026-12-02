@@ -279,9 +279,9 @@ def _ssn_like(area, group, serial):
     ("{ssn}-4111-1111-1111-1112", "[SSN]-[NUMBER]", {"ssn": 1, "long-number": 1}),  # at the start of a misread
 ])
 def test_ssn_glued_to_a_card_is_hidden(text, want_red, want_counts):
-    # 4111111111111111078 passes is_card by chance, so the card swallowed 078 and its tag showed 1078, while 05-1120
+    # 4111111111111111417 passes is_card by chance, so the card swallowed 417 and its tag showed 1417, while 71-1725
     # stayed in the text; with another SSN the whole group stayed. The SSN-shaped group is now its own span.
-    # (That 078 case is pinned in test_ssn_glued_to_a_card_pins_the_tag; here {ssn} is helpers.SSN.)
+    # (That 417 case is pinned in test_ssn_glued_to_a_card_pins_the_tag; here {ssn} is helpers.SSN.)
     text = text.format(ssn=SSN, itin=_ssn_like("912", "70", "1234"))
     red, c = detect.redact(text)
     assert red == want_red and c == want_counts, red
@@ -292,7 +292,7 @@ GLUED_CARDS = ["4111-1111-1111-1111", "5555-5555-5555-4444", "4012-8888-8888-188
 
 
 @pytest.mark.parametrize("card", GLUED_CARDS)
-@pytest.mark.parametrize("parts", [("078", "05", "1120"), ("123", "45", "6789"), ("578", "92", "3024")])
+@pytest.mark.parametrize("parts", [("417", "71", "1725"), ("123", "45", "6789"), ("578", "92", "3024")])
 @pytest.mark.parametrize("before", [False, True])
 def test_ssn_glued_to_a_card_pins_the_tag(card, parts, before):
     ssn = _ssn_like(*parts)
@@ -327,7 +327,7 @@ def test_ssn_glued_to_a_card_never_leaves_a_digit():
 
 # SSN-shaped groups that ssn_kind rejects (area 000 or 666, a 9xx area outside the ITIN groups, group 00, serial
 # 0000) are not SSNs, so nothing new is hidden. Where the card plus the first group happens to pass Luhn as a
-# 19-digit card (4111...1111912, 4111...1111078), that card still swallows the group, but its first sixteen are a
+# 19-digit card (4111...1111912, 4111...1111417), that card still swallows the group, but its first sixteen are a
 # card too, so the last four could be the neighbour's: the tag shows no digits. The rest of the group stays, as for
 # any digits beside a card.
 @pytest.mark.parametrize("area,group,serial,before,want", [
@@ -337,8 +337,8 @@ def test_ssn_glued_to_a_card_never_leaves_a_digit():
     ("666", "12", "3456", False, "[CARD-last4:1111]-{bad}"),
     ("912", "10", "1234", True, "{bad}-[CARD-last4:1111]"),
     ("912", "10", "1234", False, "[CARD]-10-1234"),
-    ("078", "00", "1120", True, "{bad}-[CARD-last4:1111]"),
-    ("078", "05", "0000", False, "[CARD]-05-0000"),
+    ("417", "00", "1725", True, "{bad}-[CARD-last4:1111]"),
+    ("417", "71", "0000", False, "[CARD]-71-0000"),
 ])
 def test_invalid_ssn_shapes_beside_a_card_are_pinned(area, group, serial, before, want):
     bad = _ssn_like(area, group, serial)
