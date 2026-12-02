@@ -213,3 +213,20 @@ def test_many_lone_dash_touched_shapes_are_fast():
     spans, took = _timed(detect.find_spans, page)
     assert detect.counts(spans) == c
     assert took < 1.5 * took_r + 0.5, f"find_spans took {took:.1f}s against redact's {took_r:.1f}s"
+
+
+def test_odd_separator_runs_are_fast():
+    # a 200k-group run of slash-joined four-digit groups (no card: every start is cut out of the run) and 20k lines
+    # of an odd-separator card: the card scan is linear in both
+    page = "Ref " + "/".join("4111" for _ in range(200000)) + " end"
+    spans, took = _timed(detect.find_spans, page)
+    assert "card" not in detect.counts(spans)
+    assert took < BOUND_S, f"find_spans took {took:.1f}s"
+    n = 20000
+    page = "\n".join(f"Card 4111_1111_1111_1111 Total $1.00 Invoice INV-{i}" for i in range(n))
+    spans, took = _timed(detect.find_spans, page)
+    assert detect.counts(spans) == {"card": n}
+    assert took < BOUND_S, f"find_spans took {took:.1f}s"
+    (red, c), took = _timed(detect.redact, page)
+    assert c == {"card": n}
+    assert took < 2 * BOUND_S, f"redact took {took:.1f}s"
