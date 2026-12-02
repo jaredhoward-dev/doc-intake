@@ -1053,7 +1053,7 @@ def _chain_hides_every_shape(text, shapes):
         shape_at.update(range(a, a + len(sh)))
         pos = a + len(sh)
     assert not any(k in kept for k in shape_at if text[k].isdigit()), (text, red)
-    assert not any(ch.isdigit() for ch in red), red
+    assert not any(ch.isdigit() for ch in re.sub(r"last4:\d{4}", "", red)), red  # a card's own last four may show
     starts, ends = [s for s, _, _, _ in spans], [e for _, e, _, _ in spans]
 
     def cover(k):
@@ -1089,9 +1089,54 @@ def test_find_spans_on_a_long_chain(links):
 
 
 def test_a_chain_after_a_fused_number_is_hidden():
-    # the second shape used to show: the number value took 12345 and the first shape was glued; the chain rule hides it
+    # the number value takes 12345 and the first shape is glued: the chain rule hides the second, after its dash
     _chain_hides_every_shape("SSN: 12345" + _A + "-" + _B, [_A, _B])
 
+
+
+@pytest.mark.parametrize("head", ["SSN: ", "Acct # 98765", "DL 12345"])
+def test_an_invalid_shape_mid_chain_does_not_end_it(head):
+    # 000-12-3456 is no SSN, but it is still a link: the chain goes on past it, its valid shapes are hidden and counted
+    # (ssn 3, itin 1), and the invalid link's digits are hidden too, as a number, not counted: it is part of the chain
+    itin, bad = _ssn_like("912", "70", "1234"), _ssn_like("000", "12", "3456")
+    text = head + "-".join([_A, _B, bad, _C, itin])
+    _chain_hides_every_shape(text, [_A, _B, _C, itin])
+    red = detect.redact(text)[0]
+    assert "3456" not in red, red
+
+
+@pytest.mark.parametrize("text,showing", [
+    ("Acct # 98765" + _A + "-" + _B + "--" + _C, _C),
+    ("Acct # 98765" + _A + "-" + _B + " " + _C + "-" + _A, _C + "-" + _A),
+])
+def test_a_break_in_a_chain_starts_a_separate_value(text, showing):
+    # a Limit, pinned (docs/engine.md): a chain is joined by single dashes only; past a double dash or a space the
+    # shapes are a separate value, and a dash-joined run of them nothing reaches into stays, as a bare run does. A
+    # single shape after a space is still an SSN of its own (base scan), so only a run or a double dash shows
+    red, _ = detect.redact(text)
+    assert red.endswith(showing), red
+    assert _B not in red and _A not in red[:-len(showing)], red
+
+
+def test_a_single_shape_after_a_span_is_no_chain():
+    # one shape is no chain: the chain rule adds nothing where a span reaches a lone shape
+    for text in ("Acct # 98765" + _A + " end", "DL 12345" + _A + " end", "SSN: " + _A + " end"):
+        assert detect._chain_links(text, lambda s, e: True) == [], text
+
+
+def test_ordinary_text_has_no_chain():
+    # a part number of dash-joined shapes beside ordinary invoice text: nothing reaches into it, nothing is hidden
+    text = "Part no. " + _A + "-" + _B + "-" + _C + " Total $1,234.56 Invoice INV-2030-0042"
+    assert detect.find_spans(text) == [] and detect.redact(text) == (text, {})
+
+
+@pytest.mark.parametrize("head", ["Acct 12345678", "Account number 1234567890", "Card 4111 1111 1111 1111-"])
+def test_a_span_that_absorbs_a_link_counts_once_per_shape(head):
+    # an account or card span that runs into the chain and takes part or all of a link: each shape is counted once, as
+    # its kind, and no digit of any shape shows
+    itin = _ssn_like("912", "70", "1234")
+    shapes = [_A, _B, _C, itin]
+    _chain_hides_every_shape(head + "-".join(shapes) + " end", shapes)
 
 def test_a_chain_nothing_reaches_stays():
     # the chain rule only extends what a span already reaches into: a bare dash-joined run, read as an ID, stays

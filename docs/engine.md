@@ -175,15 +175,17 @@ Read these before trusting it:
   every letter and digit `redact` hides: a span can stop inside a dash-joined run (`DL 12345` then two SSNs joined
   by a dash: the license value takes the first and its dash), and the rest only matches once that span is a tag.
   Each pass reaches one link further, so both then hide every valid `ddd-dd-dddd` shape of a chain of two or more
-  joined by single dashes that a span or a glued shape reaches into, whole, at any length, in one sweep (not more
-  passes, which would cost one pass per link); each shape counts once (`ssn`, `itin`). A chain nothing reaches into
-  stays, as other dash-joined IDs do (below). Each kind
+  shapes joined by single dashes that a span or a glued shape reaches into, whole, at any length, in one sweep (not
+  more passes, which would cost one pass per link); each shape counts once (`ssn`, `itin`). An invalid shape in the
+  chain (`000-12-3456`) does not end it: its digits are hidden as a number and not counted. A chain nothing reaches
+  into stays, as other dash-joined IDs do (below). A chain ends at anything but a single dash: past a space or a
+  double dash the shapes are a separate value: one shape after a space is still an SSN, but one after a double dash,
+  or a dash-joined run of them after either that nothing reaches into, shows. Each kind
   other than `ssn`, `itin` and numbers then counts at most what `redact` counts; `redact` can count more where its
   re-scans find a value again inside text already hidden (a second license). This makes `find_spans` cost about
   what `redact` costs. A dash-joined shape in an ID that is not read as an SSN (above) adds no `ssn` count, and
   digits neither scan hides stay showing in both (`SSN: 12345-` then two dash-joined SSNs, read as one ID; widening
-  that is a detector change of its own). `SSN: 12345` fused onto the same two used to leave the second; the chain
-  rule now hides it.
+  that is a detector change of its own).
   A card tag shows the last four digits only
   when they are unambiguous: when overlapping Luhn-valid stretches in one run end at different groups, or a
   19-digit card's first sixteen are a card too, the tag is a plain `[CARD]`, since the last four could belong to a
