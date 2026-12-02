@@ -12,3 +12,10 @@ Known gaps, each with what was seen. Fake data only in any example.
     above or below the label; the nearest date within two lines is taken, never past another
     signature line. This fits the symptom seen on a real contract (the seller's date taken), but
     that contract was never re-run.
+- **Fused SSNs: two trade-offs left to the owner.** An SSN fused with no separator is hidden when it
+  follows an SSN or tax-ID label, or when the fused run has 6+ digits. Both rules give something up:
+  - An unlabelled shape with 1 to 5 digits glued on (`1<ssn>`, `<ssn>12`) stays visible, so that part
+    numbers stay readable. A stray footnote digit or an OCR digit beside a real SSN leaks this way.
+  - A long head with a valid 3-2-4 tail (`Tracking 9400111899-12-3456`) is hidden as an SSN, so its
+    field is dropped.
+  Widening the first rule or narrowing the second is the owner's decision, made together with the SSN-shape widening.
