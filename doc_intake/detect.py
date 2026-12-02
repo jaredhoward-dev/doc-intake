@@ -774,29 +774,55 @@ def find_spans(text):
     return _split_absorbed(sorted(out + added), glued)
 
 
+class _Piece(str):
+    """The tag of a piece cut out of a span (_split_absorbed): whole is the span it was cut from. counts() skips a
+    piece whose counted is False and adds extra, a kind, once: the cut span's kind rides on its first SSN piece, so the
+    span counts once even when the SSN took all of it."""
+
+    def __new__(cls, tag, whole, counted=True, extra=None):
+        out = super().__new__(cls, tag)
+        out.whole, out.counted, out.extra = whole, counted, extra
+        return out
+
+
 def _split_absorbed(spans, glued):
-    """spans with each glued SSN or ITIN that no span of its kind touches (a span of another kind, an account or a
-    card's run, hid all its digits) cut out of the first span hiding it, as its kind, so the counts show it once. The
-    pieces cover what the span covered: nothing shows that was hidden. The piece before the SSN keeps the span's kind
-    and tag, a piece after it is a number when one came before (the span is counted once), its kind otherwise."""
+    """spans (sorted, non-overlapping) with each glued SSN or ITIN that no span of its kind touches (a span of another
+    kind, an account or a card's run, hid all its digits) cut out of the first span hiding it, as its kind, so the
+    counts show it once. The pieces cover what the span covered: nothing shows that was hidden. The pieces around the
+    cut keep the span's kind and tag, and the span is counted once, on its first SSN piece (_Piece), as redact counts
+    it. One sweep, with bisection: near-linear."""
+    starts, ends = [s for s, _, _, _ in spans], [e for _, e, _, _ in spans]
+    ssns = _Spans((s, e) for s, e, k, _ in spans if k in ("ssn", "itin"))
+    cuts = {}
     for gs, ge, gk in glued:
-        if gk not in ("ssn", "itin") or any(s < ge and gs < e for s, e, k, _ in spans if k in ("ssn", "itin")):
+        if gk not in ("ssn", "itin") or ssns.overlapping(gs, ge):
             continue
-        i = next((i for i, (s, e, _, _) in enumerate(spans) if s < ge and gs < e), None)
-        if i is None:
+        i = bisect.bisect_right(ends, gs)  # the first span ending past gs: the first one hiding the shape, if any
+        if i < len(spans) and starts[i] < ge:
+            cuts.setdefault(i, []).append((max(starts[i], gs), min(ends[i], ge), gk))
+    if not cuts:
+        return spans
+    out = []
+    for i, (s, e, k, tag) in enumerate(spans):
+        if i not in cuts:
+            out.append((s, e, k, tag))
             continue
-        s, e, k, tag = spans[i]
-        a, z = max(s, gs), min(e, ge)
-        pieces = [(s, a, k, tag)] if s < a else []
-        pieces.append((a, z, gk, TAGS[gk]))
-        if z < e:
-            pieces.append((z, e, k, tag) if s == a else (z, e, "long-number", TAGS["long-number"]))
-        spans[i:i + 1] = pieces
-    return spans
+        pos, extra = s, k
+        for a, z, gk in cuts[i]:
+            if pos < a:
+                out.append((pos, a, k, _Piece(tag, (s, e), False)))
+            out.append((a, z, gk, _Piece(TAGS[gk], (s, e), True, extra)))
+            pos, extra = z, None
+        if pos < e:
+            out.append((pos, e, k, _Piece(tag, (s, e), False)))
+    return out
 
 
 def counts(spans):
-    return dict(Counter(k for _, _, k, _ in spans))
+    """Spans per kind; a span cut into pieces around a glued SSN (_Piece) counts once."""
+    c = Counter(k for _, _, k, tag in spans if getattr(tag, "counted", True))
+    c.update(tag.extra for _, _, _, tag in spans if getattr(tag, "extra", None))
+    return dict(c)
 
 
 def has_credentials(c):

@@ -45,6 +45,20 @@ def test_many_hits_on_one_page_are_fast():
     assert took < 2 * BOUND_S, f"redact took {took:.1f}s"
 
 
+def test_many_fused_ssns_under_account_tags_are_fast():
+    # 20k lines of an SSN fused onto a short account value (about 1 MB): cutting each SSN out of its account span
+    # searched every span per SSN, and find_spans took about 32 s here
+    n = 20000
+    ssn = "273" + "-81-" + "6495"  # made up, built at run time
+    page = "\n".join(f"Acct 12345{ssn} Total $1.00 Invoice INV-{i}" for i in range(n))
+    spans, took = _timed(detect.find_spans, page)
+    assert detect.counts(spans) == {"account": n, "ssn": n}
+    assert took < BOUND_S, f"find_spans took {took:.1f}s"
+    (red, c), took = _timed(detect.redact, page)
+    assert c == {"account": n, "ssn": n} and ssn not in red
+    assert took < 2 * BOUND_S, f"redact took {took:.1f}s"
+
+
 def test_email_scan_matches_the_regex():
     texts = ["someone@example.com", "Mail someone@example.com, other.one+tag@mail.example.org.",
              "a.b@c.de.fg", "..x@y.co", "-@a.bc", "_x@y.zz", "é1@x.co", "x@y", "x@@y.co", "x@y.co@z.org",

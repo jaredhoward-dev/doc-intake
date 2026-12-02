@@ -240,3 +240,34 @@ def test_glued_ssns_are_counted_once():
         new = sum(detect.counts(detect.find_spans(text)).get(k, 0) for k in kinds)
         old = sum(detect.counts(frozen.find_spans(text)).get(k, 0) for k in kinds)
         assert max(old, len(glued)) <= new <= old + len(glued), ("find_spans", text)
+
+
+def test_cutting_an_ssn_out_changes_no_other_count(monkeypatch):
+    # every kind: cutting a hidden SSN out of the span that hid it (_split_absorbed) adds the SSN and changes no other
+    # kind's count in find_spans; and where redact and find_spans disagree on a kind other than ssn, itin or a number,
+    # round 5 disagreed the same way (redact's re-scans of its own output find more, and those are kept whole)
+    kinds = ("ssn", "itin")
+    texts = list(_corpus(3000))
+    split = [detect.counts(detect.find_spans(t)) for t in texts]
+    monkeypatch.setattr(detect, "_split_absorbed", lambda spans, glued: spans)
+    whole = [detect.counts(detect.find_spans(t)) for t in texts]
+    monkeypatch.undo()
+    for text, c, w in zip(texts, split, whole):
+        assert {k: n for k, n in c.items() if k not in kinds} == {k: n for k, n in w.items() if k not in kinds}, text
+        r, fr, ff = detect.redact(text)[1], frozen.redact(text)[1], detect.counts(frozen.find_spans(text))
+        for k in set(r) | set(c) | set(fr) | set(ff):
+            if k not in kinds + ("long-number",):
+                assert r.get(k, 0) - c.get(k, 0) == fr.get(k, 0) - ff.get(k, 0), (k, text)
+
+
+def test_split_span_counts_match_redact():
+    s1, s2 = _ssn("531", "72", "4086"), _ssn("273", "81", "6495")
+    for text in ("Acct 12345" + s1, "Acct 12345" + s1 + s2 + "12345", "Account: " + s2 + "-12345678901 end",
+                 "Acct 12345" + ITIN + " end"):
+        assert detect.counts(detect.find_spans(text)) == detect.redact(text)[1], text
+    # round 5 re-scans redact's output and finds a second license; find_spans makes one pass, as round 5's did
+    text = "DL 12345" + s1 + "12345" + s2
+    assert detect.redact(text)[1] == {"drivers-license": 2, "long-number": 1, "ssn": 2}
+    assert detect.counts(detect.find_spans(text)) == {"drivers-license": 1, "long-number": 1, "ssn": 2}
+    assert frozen.redact(text)[1]["drivers-license"] == 2
+    assert frozen.counts(frozen.find_spans(text))["drivers-license"] == 1
