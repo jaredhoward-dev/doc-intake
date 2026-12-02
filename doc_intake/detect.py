@@ -766,9 +766,11 @@ _LINK = re.compile(r"(\d{3})-(\d{2})-(\d{4})(?!\d)")  # a ddd-dd-dddd shape, fus
 def _chain_links(text, hidden):
     """Sorted [(start, end, kind)]: the links of each chain of two or more ddd-dd-dddd shapes joined by single dashes
     (273-81-6495-531-72-4086, the first fused onto digits or not) that holds a valid one and where hidden(start, end)
-    holds for the chain's whole stretch: each valid shape as its kind, each invalid one (000-12-3456) as long-number,
-    so an invalid link neither ends the chain nor shows its digits (hidden as a number, not counted). One sweep: each
-    search starts past the last chain, and each link is matched once."""
+    holds for the chain's whole stretch, or whose start an SSN or taxpayer-ID label sits a few characters before
+    (_FUSED_LABEL, as for a fused shape: an invalid first shape after the label gets no span, so nothing else reaches
+    in): each valid shape as its kind, each invalid one (000-12-3456) as long-number, so an invalid link neither ends
+    the chain nor shows its digits (hidden as a number, not counted). One sweep: each search starts past the last
+    chain, each link is matched once, and the label is looked for in a bounded window before each chain's start."""
     out, pos = [], 0
     while True:
         m = _LINK.search(text, pos)
@@ -779,7 +781,8 @@ def _chain_links(text, hidden):
             run.append((m.start(), m.end(), ssn_kind(*m.groups()) or "long-number"))
             pos = m.end()
             m = _LINK.match(text, pos + 1) if text[pos:pos + 1] == "-" else None
-        if len(run) > 1 and any(k != "long-number" for _, _, k in run) and hidden(run[0][0], run[-1][1]):
+        if len(run) > 1 and any(k != "long-number" for _, _, k in run) and (
+                hidden(run[0][0], run[-1][1]) or _FUSED_LABEL.search(text, max(0, run[0][0] - 40), run[0][0])):
             out.extend(run)
 
 

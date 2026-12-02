@@ -157,3 +157,17 @@ def test_many_shapes_after_a_cut_run_are_fast():
     # measured near 1.6 s here, ratio about 0.9): bounded by redact's time on the same page, which a slow runner slows
     # alike, with room for noise; a quadratic step in either still fails redact's bound above
     assert took < 1.5 * took_r + 0.5, f"find_spans took {took:.1f}s against redact's {took_r:.1f}s"
+
+
+def test_many_labelled_invalid_first_chains_are_fast():
+    # 5k lines of an SSN label then a chain whose first shape is invalid (000-12-3456): the label reaches each chain,
+    # looked for in a bounded window before its start, so the cost stays linear in the lines
+    n = 5000
+    bad, a, b = "000" + "-12-" + "3456", "273" + "-81-" + "6495", "531" + "-72-" + "4086"  # made up, built at run time
+    page = "\n".join(f"SSN: {bad}-{a}-{b} Total $1.00 Invoice INV-{i}" for i in range(n))
+    (red, c), took_r = _timed(detect.redact, page)
+    assert c == {"ssn": 2 * n} and all(ln.startswith("SSN: [NUMBER]-[SSN]-[SSN] ") for ln in red.split("\n"))
+    assert took_r < 2 * BOUND_S, f"redact took {took_r:.1f}s"
+    spans, took = _timed(detect.find_spans, page)
+    assert detect.counts(spans) == c
+    assert took < 1.5 * took_r + 0.5, f"find_spans took {took:.1f}s against redact's {took_r:.1f}s"
