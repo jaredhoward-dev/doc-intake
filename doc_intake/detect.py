@@ -764,28 +764,23 @@ _LINK = re.compile(r"(\d{3})-(\d{2})-(\d{4})(?!\d)")  # a ddd-dd-dddd shape, fus
 
 
 def _chain_links(text, hidden):
-    """Sorted [(start, end, kind)]: the valid ddd-dd-dddd shapes of each chain of two or more of them joined by single
-    dashes (273-81-6495-531-72-4086, the first fused onto digits or not) where hidden(start, end) holds for some
-    shape. One sweep: each search starts past the last chain, and each link is matched once."""
+    """Sorted [(start, end, kind)]: the links of each chain of two or more ddd-dd-dddd shapes joined by single dashes
+    (273-81-6495-531-72-4086, the first fused onto digits or not) that holds a valid one and where hidden(start, end)
+    holds for the chain's whole stretch: each valid shape as its kind, each invalid one (000-12-3456) as long-number,
+    so an invalid link neither ends the chain nor shows its digits (hidden as a number, not counted). One sweep: each
+    search starts past the last chain, and each link is matched once."""
     out, pos = [], 0
     while True:
         m = _LINK.search(text, pos)
         if not m:
             return out
-        runs, run = [], []
+        run = []
         while m:
-            k = ssn_kind(*m.groups())
-            if k:
-                run.append((m.start(), m.end(), k))
-            else:
-                runs.append(run)
-                run = []
+            run.append((m.start(), m.end(), ssn_kind(*m.groups()) or "long-number"))
             pos = m.end()
             m = _LINK.match(text, pos + 1) if text[pos:pos + 1] == "-" else None
-        runs.append(run)
-        for run in runs:
-            if len(run) > 1 and any(hidden(s, e) for s, e, _ in run):
-                out.extend(run)
+        if len(run) > 1 and any(k != "long-number" for _, _, k in run) and hidden(run[0][0], run[-1][1]):
+            out.extend(run)
 
 
 def _chained(text, spans, glued):
@@ -804,7 +799,8 @@ def _chained(text, spans, glued):
     ssns = _Spans((s, e) for s, e, k, _ in spans if k in ("ssn", "itin"))
     added = []
     for gs, ge, gk in links:
-        first = ssns.overlapping(gs, ge)[0] if ssns.overlapping(gs, ge) else None
+        # an invalid link is hidden as part of the chain, not counted as a value of its own
+        first = (gs, ge) if gk == "long-number" else (ssns.overlapping(gs, ge) or [None])[0]
         pos = gs
         for ts, te in covered.overlapping(gs, ge) + [(ge, ge)]:
             if pos < ts and re.search(r"\d", text[pos:ts]):
@@ -1023,6 +1019,7 @@ def _redact_map(text, max_passes=3):
              if not glued_at.overlapping(s, e)]
     if links:
         glued = sorted(glued + links)
+    quiet_links = {(s, e) for s, e, k in links if k == "long-number"}  # hidden as part of a chain, not counted
     # then the tags that lose their digits, and each stretch of a glued SSN's digits still showing, hidden as it
     glued_at = _Spans((s, e) for s, e, _ in glued)
     kinds = {(s, e): k for s, e, k in glued}
@@ -1048,7 +1045,8 @@ def _redact_map(text, max_passes=3):
             out.append(TAGS[kinds[(gs, ge)]])
             if (gs, ge) not in seen:
                 seen.add((gs, ge))
-                total[kinds[(gs, ge)]] += 1
+                if (gs, ge) not in quiet_links:
+                    total[kinds[(gs, ge)]] += 1
             i = last + 1
             continue
         out.append(chars[i])

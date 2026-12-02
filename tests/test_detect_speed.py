@@ -59,7 +59,6 @@ def test_many_fused_ssns_under_account_tags_are_fast():
     assert took < 2 * BOUND_S, f"redact took {took:.1f}s"
 
 
-
 def test_a_long_dash_joined_chain_is_fast():
     # 10k SSN shapes joined by dashes after a license value's cut run (about 120 kB, one run): redact's passes reach
     # three links, and the chain rule hides the rest in one sweep; iterating passes to a fixed point would take one
@@ -70,6 +69,21 @@ def test_a_long_dash_joined_chain_is_fast():
     (red, c), took_r = _timed(detect.redact, page)
     assert not any(ch.isdigit() for ch in red)
     assert c["ssn"] + c["itin"] == n
+    assert took_r < BOUND_S, f"redact took {took_r:.1f}s"
+    spans, took = _timed(detect.find_spans, page)
+    assert detect.counts(spans) == c
+    assert took < BOUND_S, f"find_spans took {took:.1f}s"
+
+
+def test_a_long_chain_of_valid_and_invalid_shapes_is_fast():
+    # 10k links after a license value's cut run, every other one an invalid shape (000-12-3456): the chain goes on
+    # past each invalid link, in the same one sweep
+    n = 10000
+    good, bad = "273" + "-81-" + "6495", "000" + "-12-" + "3456"  # made up, built at run time
+    page = "DL 12345" + "-".join(good if i % 2 else bad for i in range(n)) + " end"
+    (red, c), took_r = _timed(detect.redact, page)
+    assert not any(ch.isdigit() for ch in red)
+    assert c["ssn"] == n // 2
     assert took_r < BOUND_S, f"redact took {took_r:.1f}s"
     spans, took = _timed(detect.find_spans, page)
     assert detect.counts(spans) == c
@@ -88,6 +102,7 @@ def test_many_short_chains_are_fast():
     spans, took = _timed(detect.find_spans, page)
     assert detect.counts(spans) == c
     assert took < 1.5 * took_r + 0.5, f"find_spans took {took:.1f}s against redact's {took_r:.1f}s"
+
 
 def test_email_scan_matches_the_regex():
     texts = ["someone@example.com", "Mail someone@example.com, other.one+tag@mail.example.org.",

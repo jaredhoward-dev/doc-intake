@@ -252,8 +252,11 @@ def test_glued_ssns_are_counted_once():
     kinds = ("ssn", "itin")
     for text in _corpus(3000):
         glued = [g for g in detect._context(text)[1] if g[2] in kinds]
-        # each shape of a dash-joined chain a span reaches into is counted once too (_chain_links): at most every link
-        links = len(detect._chain_links(text, lambda s, e: True))
+        # each shape of a dash-joined chain a span reaches into is counted once too (_chain_links): at most the valid
+        # links of the chains the rule reached, which redact leaves wholly hidden (a chain nothing reached shows whole)
+        kept = set(detect._redact_map(text)[2])
+        links = sum(1 for s, e, k in detect._chain_links(text, lambda s, e: any(o not in kept for o in range(s, e)))
+                    if k in kinds)
         new = sum(detect.redact(text)[1].get(k, 0) for k in kinds)
         old = sum(frozen.redact(text)[1].get(k, 0) for k in kinds)
         assert max(old, len(glued)) <= new <= old + len(glued) + links, ("redact", text)
@@ -301,3 +304,30 @@ def test_split_span_counts_match_redact():
     assert detect.counts(detect.find_spans(text)) == {"drivers-license": 1, "long-number": 1, "ssn": 2}
     assert frozen.redact(text)[1]["drivers-license"] == 2
     assert frozen.counts(frozen.find_spans(text))["drivers-license"] == 1
+
+
+_HEADS = ["DL 12345", "SSN: ", "Acct # 98765", "Acct 12345678", "Tel ", "EIN ", "Card 4111 1111 1111 1111 ",
+          "Card 4111111111111111", "Driver license 12345", "Ref ", ""]
+_SEPS = ["-", "-", "-", " ", "--", "-\n", "/"]
+
+
+def _chain_corpus(n, seed=20301202):
+    """Seeded fake texts: a head, then valid and invalid ddd-dd-dddd shapes joined by assorted separators."""
+    rng = random.Random(seed)
+    pool = SSNS + [ITIN, _ssn("000", "12", "3456"), _ssn("666", "01", "2345"), _ssn("219", "00", "9999")]
+    for _ in range(n):
+        shapes = [rng.choice(pool) for _ in range(rng.randint(1, 7))]
+        body = shapes[0] + "".join(rng.choice(_SEPS) + sh for sh in shapes[1:])
+        yield rng.choice(_HEADS) + body + rng.choice(["", " end", " Total $1.00", "-12"])
+
+
+def test_chains_count_each_shape_at_most_once():
+    # ssn + itin never exceeds the valid ddd-dd-dddd shapes in the text (overlapping ones included), in redact and
+    # find_spans alike, and find_spans counts as redact does
+    kinds = ("ssn", "itin")
+    for text in _chain_corpus(2000):
+        shapes = sum(1 for m in re.finditer(r"(?=(\d{3})-(\d{2})-(\d{4}))", text) if detect.ssn_kind(*m.groups()))
+        rc = detect.redact(text)[1]
+        fc = detect.counts(detect.find_spans(text))
+        assert sum(rc.get(k, 0) for k in kinds) <= shapes, ("redact", text, rc)
+        assert {k: fc.get(k, 0) for k in kinds} == {k: rc.get(k, 0) for k in kinds}, ("find_spans", text, fc, rc)
