@@ -53,7 +53,7 @@ def test_many_fused_ssns_under_account_tags_are_fast():
     page = "\n".join(f"Acct 12345{ssn} Total $1.00 Invoice INV-{i}" for i in range(n))
     spans, took = _timed(detect.find_spans, page)
     assert detect.counts(spans) == {"account": n, "ssn": n}
-    assert took < BOUND_S, f"find_spans took {took:.1f}s"
+    assert took < 2 * BOUND_S, f"find_spans took {took:.1f}s"  # it re-scans as redact does (_rescans): redact's bound
     (red, c), took = _timed(detect.redact, page)
     assert c == {"account": n, "ssn": n} and ssn not in red
     assert took < 2 * BOUND_S, f"redact took {took:.1f}s"
@@ -93,3 +93,17 @@ def test_ordinary_text_is_unchanged():
     assert [(s, e, k, tag) for s, e, k, tag in detect.find_spans(text)] == [
         (5, 24, "card", "[CARD-last4:1111]"), (31, 50, "email", "[EMAIL]"), (57, 69, "phone", "[PHONE]"),
         (78, 89, "account", "[ACCOUNT-last4:8901]"), (98, 107, "routing", "[ROUTING]")]
+
+
+def test_many_shapes_after_a_cut_run_are_fast():
+    # 20k lines of a license value that takes one SSN shape and stops at the dash before a second (about 1 MB): the
+    # second only matches in redact's re-scans, and find_spans now covers it from those re-scans
+    n = 20000
+    a, b = "273" + "-81-" + "6495", "531" + "-72-" + "4086"  # made up, built at run time
+    page = "\n".join(f"DL 12345{a}-{b} Total $1.00 Invoice INV-{i}" for i in range(n))
+    spans, took = _timed(detect.find_spans, page)
+    assert detect.counts(spans) == {"drivers-license": n, "ssn": 2 * n}
+    assert took < 2 * BOUND_S, f"find_spans took {took:.1f}s"  # redact's passes, so redact's bound
+    (red, c), took = _timed(detect.redact, page)
+    assert c == {"drivers-license": n, "ssn": 2 * n} and b not in red
+    assert took < 2 * BOUND_S, f"redact took {took:.1f}s"

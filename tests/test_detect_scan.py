@@ -983,3 +983,41 @@ def test_fused_ssn_in_a_held_span_keeps_the_held_kind(text, cut):
     assert ("ssn" in c) == cut and ("ssn" in rc) == cut, (c, rc)
     assert {k for k in c if k in detect.HOLD_KINDS} == {k for k in rc if k in detect.HOLD_KINDS}
     assert not any(p in red for p in SSN.split("-")), red
+
+
+_A, _B, _C = _ssn_like("273", "81", "6495"), _ssn_like("531", "72", "4086"), _ssn_like("219", "09", "9999")
+
+
+@pytest.mark.parametrize("text,want", [
+    # the license value takes 12345, the first shape and its dash, and stops: the second shape, after a dash, is no SSN
+    # on the first scan, only once redact's re-scan sees a tag before it
+    ("DL 12345" + _A + "-" + _B, {"drivers-license": 1, "ssn": 2}),
+    ("DL 12345" + _A + " " + _B, {"drivers-license": 1, "ssn": 2}),
+    ("DL 12345" + _A + _B, {"drivers-license": 1, "ssn": 2}),
+    ("DL 12345" + _A + "-" + _ssn_like("912", "70", "1234"), {"drivers-license": 1, "ssn": 1, "itin": 1}),
+    # a chain of three: redact's re-scans hide the rest as license values, and find_spans now does too
+    ("DL 12345" + _A + "-" + _B + "-" + _C, {"drivers-license": 3, "ssn": 1}),
+    ("Driver license 12345" + _A + "-" + _B + " end", {"drivers-license": 1, "ssn": 2}),
+])
+def test_find_spans_covers_what_redacts_rescans_hide(text, want):
+    spans = detect.find_spans(text)
+    red, _, kept = detect._redact_map(text)
+    kept = set(kept)
+    hidden = [k for k, ch in enumerate(text) if ch.isdigit() and k not in kept]
+    assert all(any(s <= k < e for s, e, _, _ in spans) for k in hidden), (text, spans)
+    assert all(a[1] <= b[0] for a, b in zip(spans, spans[1:])), spans
+    assert not any(ch.isdigit() for _, _, _, tag in spans for ch in tag), spans
+    c = detect.counts(spans)
+    assert c == want, c
+    if text.endswith(_B) and "-" + _B in text:  # the shape the issue reported: counted as redact counts it
+        assert c == detect.redact(text)[1]
+
+
+def test_find_spans_rescan_reaches_the_review_crop():
+    # snapshots.redaction_boxes blacks out the word holding the second shape after its dash (no SSN read on its own,
+    # so only a find_spans span over it boxes it): before, the review crop showed it
+    from doc_intake import snapshots
+    text = "DL 12345" + _A + "-" + _B
+    words = [("DL", 0, 0, 10, 5), ("12345" + _A, 12, 0, 60, 5), ("-" + _B, 62, 0, 90, 5)]
+    boxes = snapshots.redaction_boxes(text, words)
+    assert (12, 0, 60, 5) in boxes and (62, 0, 90, 5) in boxes, boxes

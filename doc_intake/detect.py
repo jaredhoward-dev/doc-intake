@@ -749,8 +749,37 @@ def find_spans(text):
     """Non-overlapping spans [(start, end, kind, tag)], sorted by start: the round-5 spans, a glued SSN's digits they
     left hidden as that SSN, and a card or account tag without digits where its last four could be an SSN's (the
     value holds or touches one) or a guess (an ambiguous or overlong card). A glued SSN another kind's span hid whole
-    is cut out of that span as its own (_split_absorbed), so counts() shows it."""
-    base, glued, quiet, overlong = _context(text)
+    is cut out of that span as its own (_split_absorbed), so counts() shows it. Then what redact's re-scans of its own
+    output hide that these left showing (_rescanned): a span can end inside a dash-joined run, and the rest of the run
+    only matches once the span is a tag (12345 then 273-81-6495-531-72-4086 after a DL label: the license value takes
+    the first shape and its dash, and the second shape, after a dash, is no SSN until that dash is gone)."""
+    ctx = _context(text)
+    return _rescanned(text, _first_spans(text, ctx), _rescans(text, ctx[0]))
+
+
+def _rescans(text, base, max_passes=3):
+    """redact's re-scans, as _redact_map makes them (each pass's round-5 spans, replaced by their tags, and the result
+    scanned again), without the rest of its work: [(kind, positions in text of the characters it hid)] for each span
+    a pass after the first found. base is the first pass's spans, _base_find_spans(text)."""
+    later, chars, orig = [], list(text), list(range(len(text)))
+    for p in range(max_passes):
+        if p:
+            base = _base_find_spans("".join(chars))
+            later.extend((k, [o for o in orig[s:e] if o is not None]) for s, e, k, _ in base)
+        if not base:
+            break
+        nc, no, pos = [], [], 0
+        for s, e, _, tag in base:
+            nc += chars[pos:s] + list(tag)
+            no += orig[pos:s] + [None] * len(tag)
+            pos = e
+        chars, orig = nc + chars[pos:], no + orig[pos:]
+    return later
+
+
+def _first_spans(text, ctx):
+    """find_spans' spans from one scan of text (ctx: _context(text))."""
+    base, glued, quiet, overlong = ctx
     taken = _Spans((s, e) for s, e, _, _ in base)
     added = []
     for gs, ge, gk in glued:
@@ -819,6 +848,45 @@ def _split_absorbed(spans, glued):
         if pos < e:
             out.append((pos, e, k, _Piece(tag, (s, e), False)))
     return out
+
+
+def _rescan_tag(kind):
+    """The tag for a span a re-scan found: no digits, since its value may run on under an earlier tag."""
+    if kind in HOLD_KINDS:
+        return "[SECRET]"
+    return f"[{kind.upper()}]" if kind in ("card", "account") else TAGS[kind]
+
+
+def _rescanned(text, spans, later):
+    """spans (sorted, non-overlapping) plus, for each span redact's re-scans found (later: (kind, positions in text of
+    the characters it hid, ascending)), the stretches of digits it hid that spans left showing, as its kind: the
+    first counted, the rest _Piece with counted False, so it counts once as redact counts it. Nothing is clipped, so
+    every digit redact hides is covered. One sweep, with bisection: near-linear."""
+    covered = _Spans((s, e) for s, e, _, _ in spans)
+    added = []
+    for kind, pos in later:
+        runs = []
+        for o in pos:  # the hidden characters, as runs of neighbouring positions (a tag sat between two runs)
+            if runs and o == runs[-1][1]:
+                runs[-1][1] = o + 1
+            else:
+                runs.append([o, o + 1])
+        tag, first = _rescan_tag(kind), None
+        for a, z in runs:
+            p = a
+            for ts, te in covered.overlapping(a, z) + [(z, z)]:
+                m = _DIGITS.search(text, p, min(ts, z)) if p < ts else None
+                if m:
+                    if first is None:
+                        first = (m.start(), m.end())
+                        added.append((m.start(), m.end(), kind, tag))
+                    else:
+                        added.append((m.start(), m.end(), kind, _Piece(tag, first, False)))
+                p = max(p, te)
+    return sorted(spans + added) if added else spans
+
+
+_DIGITS = re.compile(r"\d(?:.*\d)?", re.S)  # first digit to last, across lines
 
 
 def counts(spans):

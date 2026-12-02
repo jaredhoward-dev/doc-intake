@@ -168,9 +168,15 @@ Read these before trusting it:
   shows no digits. A glued or fused SSN or ITIN is counted once (`ssn`, `itin`) even when another span hides it
   whole (`Acct 12345` then the SSN gives `[ACCOUNT]` and counts `account 1, ssn 1`); in `find_spans` it is cut
   out of that span as its own `[SSN]` span, covering the same characters; the pieces around it keep the span's kind
-  and tag, and `counts` counts the span once, so every kind agrees with `redact` except where redact's re-scans
-  of its own output find more (as in round 5). A dash-joined shape in an ID that is not read as an SSN (above) adds
-  no `ssn` count.
+  and tag, and `counts` counts the span once. `find_spans` also re-scans as `redact` does (its spans replaced by
+  their tags, up to three passes) and adds what those passes hide that it left showing, as their kind, so it covers
+  every digit `redact` hides: a span can stop inside a dash-joined run (`DL 12345` then two SSNs joined by a dash:
+  the license value takes the first and its dash), and the rest only matches once that span is a tag. Each kind
+  other than `ssn`, `itin` and numbers then counts at most what `redact` counts; `redact` can count more where its
+  re-scans find a value again inside text already hidden (a second license). This makes `find_spans` cost about
+  what `redact` costs. A dash-joined shape in an ID that is not read as an SSN (above) adds no `ssn` count, and
+  digits neither scan hides stay showing in both (`SSN: 12345` then two dash-joined SSNs leaves the second;
+  widening that is a detector change of its own).
   A card tag shows the last four digits only
   when they are unambiguous: when overlapping Luhn-valid stretches in one run end at different groups, or a
   19-digit card's first sixteen are a card too, the tag is a plain `[CARD]`, since the last four could belong to a
