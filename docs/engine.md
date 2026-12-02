@@ -197,9 +197,12 @@ Read these before trusting it:
   A card tag shows the last four digits only
   when they are unambiguous: when overlapping Luhn-valid stretches in one run end at different groups, or a
   19-digit card's first sixteen are a card too, the tag is a plain `[CARD]`, since the last four could belong to a
-  neighbouring group. Not found:
-  double-space gaps, groups wrapped across lines, `/` `,` `_` separators, spaced separators (`4111 - 1111`), and
-  dotted Luhn-failing runs under 15 digits. Names
+  neighbouring group. A card written with an odd separator (`/`, `_`, `,`, a spaced dash or slash, 2-4 spaces
+  or a tab, or groups wrapped onto the next line) is found only as 4-4-4-4, 4-6-5 or 4-6-4 groups with one
+  separator throughout, passing prefix and Luhn, and with no digit run continuing it on the same line: a
+  Luhn-failing run in those separators stays as it is, and so does a card glued into a longer run of groups
+  (`4111/1111/1111/1111/2030`, or a wrapped card followed by a space and an expiry). Not found: dotted
+  Luhn-failing runs under 15 digits, and a column of four groups with nothing but line breaks between them. Names
   are not detected at all. Other layouts, other countries' formats and numbers broken up by OCR errors slip
   through.
 - **`fields --labels` prints label words and header names from an allowlist only.** It names the words before

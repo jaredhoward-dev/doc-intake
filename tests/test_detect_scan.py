@@ -1297,3 +1297,68 @@ def test_a_chain_after_a_word_holding_tin_is_hidden(head):
 def test_a_newline_after_the_label_reaches_the_chain(label):
     # on purpose: a value on the line under its label is still the label's (the label's 6 non-word characters)
     _chain_hides_every_shape(label + "-".join([_BAD, _A]) + " end", [_A])
+
+
+# Cards written with separators _CARD doesn't take (all fake test numbers): hidden as a card, counted once, with the
+# last four, and find_spans agreeing with redact and covering every digit it hides.
+_ODD_CARDS = [
+    ("Card 4111 - 1111 - 1111 - 1111 end", "1111"),
+    ("Card 4111/1111/1111/1111 end", "1111"),
+    ("Card 4111_1111_1111_1111 end", "1111"),
+    ("Card 4111,1111,1111,1111 end", "1111"),
+    ("Card 4111  1111  1111  1111 end", "1111"),
+    ("Card 4111\t1111\t1111\t1111 end", "1111"),
+    ("Card 4111 1111\n1111 1111 end", "1111"),
+    ("Card 4111-1111\r\n1111-1111 end", "1111"),
+    ("Card 5500 / 0055 / 5555 / 5559 end", "5559"),
+    ("Amex 3782/822463/10005 end", "0005"),
+    ("Amex 3782 822463\n10005 end", "0005"),
+    ("Diners 3056_930902_5904 end", "5904"),
+    ("Total $12.50 4111/1111/1111/1111 12/30", "1111"),
+]
+
+
+@pytest.mark.parametrize("text,last4", _ODD_CARDS)
+def test_card_with_odd_separators_is_hidden(text, last4):
+    red, c = detect.redact(text)
+    assert c == {"card": 1}, (red, c)
+    assert f"[CARD-last4:{last4}]" in red and red.endswith((" end", " 12/30")), red
+    assert not re.search(r"\d", red.replace(f"[CARD-last4:{last4}]", "").replace("$12.50", "").replace("12/30", ""))
+    spans = detect.find_spans(text)
+    assert detect.counts(spans) == c
+    hidden = set(range(len(text))) - set(detect._redact_map(text)[2])
+    assert all(any(s <= k < e for s, e, _, _ in spans) for k in hidden if text[k].isdigit()), spans
+
+
+@pytest.mark.parametrize("text", [
+    "Card 4111/1111/1111/1112 end",  # fails Luhn
+    "Card 4111 - 1111 - 1111 - 1112 end",
+    "Card 1234,5678,9012,3456 end",  # no issuer prefix
+    "Total 1,234,567,890,123.45",  # thousands
+    "Dates 2030/12/31 and 12/30, 2030_12_31",
+    "Version 1.2.3.4 build 2030.1201.1",
+    "Row 12,34,56,78,90,12,34,56",
+    "Qty,Price\n1234,5678\n9012,3456",
+    "Store 0042  Reg 0003  Trans 0017  Auth 4111",
+    "Card 4111/1111/1111/1111/2030 end",  # cut out of a longer run of groups: left to the round-5 rules
+    "Ref 2030/4111/1111/1111/1111 end",
+    "Card 4111/1111-1111/1111 end",  # mixed separators
+    "Card 4111\n1111\n1111\n1111 end",  # a column of four groups: no separator on any line
+])
+def test_odd_separator_runs_that_are_no_card_stay(text):
+    assert detect.find_spans(text) == [] and detect.redact(text) == (text, {})
+
+
+def test_odd_separator_card_partly_inside_another_span_counts_once():
+    # an account label takes the first line's groups; the wrapped rest is still hidden, as a card with no digits
+    text = "Acct 4111 1111\n1111 1111 end"
+    red, c = detect.redact(text)
+    assert c == {"account": 1, "card": 1} and red == "Acct [ACCOUNT-last4:1111]\n[CARD] end", (red, c)
+    assert detect.counts(detect.find_spans(text)) == c
+
+
+def test_many_odd_separator_cards_are_counted_each_once():
+    text = "\n".join(t for t, _ in _ODD_CARDS)
+    red, c = detect.redact(text)
+    assert c == {"card": len(_ODD_CARDS)}, c
+    assert detect.counts(detect.find_spans(text)) == c

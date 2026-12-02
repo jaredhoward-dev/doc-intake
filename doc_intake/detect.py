@@ -746,6 +746,50 @@ def _lone_ssns(text):
     return out
 
 
+# A card written with a separator _CARD doesn't take: 4-4-4-4, Amex 4-6-5 or Diners 4-6-4, every gap a spaced dash
+# or slash (4111 - 1111), a /, _ or , (spaced or not), 2-4 spaces or a tab, or a line break (groups wrapped onto
+# the next line). Fixed groups and bounded gaps: each start tries a constant number of ways, so the scan is linear.
+_ODD_GAP = r"(?:[ \t]*\r?\n[ \t]*| ?[-/_,.] ?| {1,4}|\t)"
+_ODD_CARD = re.compile(r"(?<!\d)\d{4}" + _ODD_GAP + r"(?:\d{4}" + _ODD_GAP + r"\d{4}" + _ODD_GAP + r"\d{4}"
+                       r"|\d{6}" + _ODD_GAP + r"\d{4,5})(?!\d)")
+_ODD_NEWLINE = re.compile(r"[ \t]*\r?\n[ \t]*")
+_ODD_EDGE = re.compile(r"[-/_,.]?\d")  # a digit, or one after a separator, right after the run
+_ODD_EDGE_BACK = re.compile(r"\d[-/_,.]?\Z")  # and right before it
+
+
+def _odd_cards(text):
+    """Sorted [(start, end, "card")] of the cards _ODD_CARD finds that _CARD can't: every gap that isn't a line break
+    is the same separator, at least one gap is not a single space, dash or dot (or is a line break), the digits pass
+    length, issuer prefix and Luhn (is_card), and no digit touches it, directly, past one separator or past its own
+    separator, before or after it, so a value is never cut out of a longer run of groups. Dates (2030/12/31), thousands (1,234,567) and CSV rows of
+    small numbers don't have the four-digit groups; a Luhn-failing run of them stays as it is."""
+    out = []
+    for m in _ODD_CARD.finditer(text):
+        raw = m.group(0)
+        gaps = re.split(r"\d+", raw)[1:-1]
+        seps = {g for g in gaps if not _ODD_NEWLINE.fullmatch(g)}
+        wrapped = any(g not in seps for g in gaps)
+        if len(seps) != 1 or (not wrapped and seps <= {" ", "-", "."}):
+            continue  # no common separator, or one _CARD already takes
+        if not is_card(re.sub(r"\D", "", raw)):
+            continue
+        sep, (s, e) = next(iter(seps)), m.span()
+        after, before = text[e:e + len(sep) + 1], text[max(0, s - len(sep) - 1):s]
+        if (_ODD_EDGE.match(text, e) or _ODD_EDGE_BACK.search(text, max(0, s - 2), s)
+                or (after[:-1] == sep and after[-1:].isdigit()) or (before[1:] == sep and before[:1].isdigit())):
+            continue  # the run goes on past it: a value cut out of a longer one
+        out.append((s, e, "card"))
+    return out
+
+
+def _odd_card_tag(text, s, e, shown):
+    """The tag for an odd-separator card (_odd_cards): its last four when every digit of it was still showing
+    (shown(k) for a position k), as a lone card's tag; [CARD] when another span already hid some of it."""
+    if all(shown(k) for k in range(s, e) if text[k].isdigit()):
+        return _tag("card", text[s:e])
+    return "[CARD]"
+
+
 def _context(text):
     """(round-5 spans, glued SSNs, quiet, overlong) for text."""
     info = {}
@@ -763,10 +807,36 @@ def find_spans(text):
     only matches once the span is a tag (12345 then 273-81-6495-531-72-4086 after a DL label: the license value takes
     the first shape and its dash, and the second shape, after a dash, is no SSN until that dash is gone). Last, each
     shape of a dash-joined chain that holds a valid one, hidden whole (_chained), as redact hides it: each of its
-    passes reaches one link further, so past its pass cap the rest of a longer chain would show."""
+    passes reaches one link further, so past its pass cap the rest of a longer chain would show. Then each card written
+    with a separator the round-5 scan doesn't take (_odd_cards), hidden as redact hides it (_with_odd_cards)."""
     ctx = _context(text)
     spans = _rescanned(text, _first_spans(text, ctx), _rescans(text, ctx[0]))
-    return _chained(text, spans, ctx[1])
+    return _with_odd_cards(text, _chained(text, spans, ctx[1]), ctx[1])
+
+
+def _with_odd_cards(text, spans, glued):
+    """spans (sorted, non-overlapping) plus each odd-separator card (_odd_cards) that no glued shape touches, as redact
+    hides it after its passes: each stretch of it spans left showing, from its first digit to its last, as a card,
+    counted once (the first stretch). Its tag shows the last four only when no span hid any of it (_odd_card_tag)."""
+    glued_at = _Spans((s, e) for s, e, _ in glued)
+    cards = [(s, e) for s, e, _ in _odd_cards(text) if not glued_at.overlapping(s, e)]
+    if not cards:
+        return spans
+    covered = _Spans((s, e) for s, e, _, _ in spans)
+    added = []
+    for cs, ce in cards:
+        tag, first, pos = _odd_card_tag(text, cs, ce, lambda k: not covered.overlapping(k, k + 1)), None, cs
+        for ts, te in covered.overlapping(cs, ce) + [(ce, ce)]:
+            digits = [k for k in range(pos, min(ts, ce)) if text[k].isdigit()]
+            if digits:
+                a, z = digits[0], digits[-1] + 1
+                if first is None:
+                    first = (a, z)
+                    added.append((a, z, "card", tag))
+                else:
+                    added.append((a, z, "card", _Piece(tag, first, False)))
+            pos = max(pos, te)
+    return sorted(spans + added) if added else spans
 
 
 _LINK = re.compile(r"(\d{3})-(\d{2})-(\d{4})(?!\d)")  # a ddd-dd-dddd shape, fused onto digits before it or not
@@ -1060,6 +1130,14 @@ def _redact_map(text, max_passes=3):
     if links:
         glued = sorted(glued + links)
     quiet_links = {(s, e) for s, e, k in links if k == "long-number"}  # hidden as part of a chain, not counted
+    # and each odd-separator card (_odd_cards) no glued shape touches, hidden the same way, counted once as a card
+    glued_at = _Spans((s, e) for s, e, _ in glued)
+    odd = [(s, e, k) for s, e, k in _odd_cards(text) if not glued_at.overlapping(s, e)]
+    odd_tags = {}
+    if odd:
+        showing = {o for o in orig if o is not None}
+        odd_tags = {(s, e): _odd_card_tag(text, s, e, showing.__contains__) for s, e, _ in odd}
+        glued = sorted(glued + odd)
     # then the tags that lose their digits, and each stretch of a glued SSN's digits still showing, hidden as it
     glued_at = _Spans((s, e) for s, e, _ in glued)
     kinds = {(s, e): k for s, e, k in glued}
@@ -1082,7 +1160,7 @@ def _redact_map(text, max_passes=3):
                 if chars[j].isdigit():
                     last = j
                 j += 1
-            out.append(TAGS[kinds[(gs, ge)]])
+            out.append(odd_tags[(gs, ge)] if (gs, ge) in odd_tags else TAGS[kinds[(gs, ge)]])
             if (gs, ge) not in seen:
                 seen.add((gs, ge))
                 if (gs, ge) not in quiet_links:
