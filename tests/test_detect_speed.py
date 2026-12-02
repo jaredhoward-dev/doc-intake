@@ -198,3 +198,18 @@ def test_many_short_fused_runs_are_fast():
     spans, took = _timed(detect.find_spans, page)
     assert detect.counts(spans) == c
     assert took < 1.5 * took_r + 0.5, f"find_spans took {took:.1f}s against redact's {took_r:.1f}s"
+
+
+def test_many_lone_dash_touched_shapes_are_fast():
+    # 10k lines of a valid shape a dash or word touches (Smith--<ssn>, ORD-<ssn>, <ssn>-): each is hidden on its own,
+    # in the same one sweep as the chains
+    n = 10000
+    ssn, itin = "273" + "-81-" + "6495", "912" + "-70-" + "1234"  # made up, built at run time
+    forms = ["Smith--{v} Total $1.00", "ORD-{v} Invoice INV-{i}", "{v}- Qty 3", "12345-{v} on 2030-01-05"]
+    page = "\n".join(forms[i % 4].format(v=itin if i % 5 == 0 else ssn, i=i) for i in range(n))
+    (red, c), took_r = _timed(detect.redact, page)
+    assert c == {"ssn": n - n // 5, "itin": n // 5} and ssn not in red and itin not in red
+    assert took_r < 2 * BOUND_S, f"redact took {took_r:.1f}s"
+    spans, took = _timed(detect.find_spans, page)
+    assert detect.counts(spans) == c
+    assert took < 1.5 * took_r + 0.5, f"find_spans took {took:.1f}s against redact's {took_r:.1f}s"
