@@ -968,3 +968,18 @@ def test_cut_span_pieces_survive_deepcopy_and_pickle():
     assert want == {"account": 1, "ssn": 1}
     assert detect.counts(copy.deepcopy(spans)) == want
     assert detect.counts(pickle.loads(pickle.dumps(spans))) == want
+
+
+@pytest.mark.parametrize("text,cut", [
+    ("Password: hunter2{ssn}", True),
+    ("PIN: 1234{ssn}", True),
+    ("Secret: ab{ssn}cd", False),  # not read as a fused SSN (letters on both sides): the secret hides it, no ssn count
+])
+def test_fused_ssn_in_a_held_span_keeps_the_held_kind(text, cut):
+    text = text.format(ssn=SSN)
+    c = detect.counts(detect.find_spans(text))
+    red, rc = detect.redact(text)
+    assert detect.has_credentials(c) and detect.has_credentials(rc), (c, rc)
+    assert ("ssn" in c) == cut and ("ssn" in rc) == cut, (c, rc)
+    assert {k for k in c if k in detect.HOLD_KINDS} == {k for k in rc if k in detect.HOLD_KINDS}
+    assert not any(p in red for p in SSN.split("-")), red

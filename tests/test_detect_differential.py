@@ -106,10 +106,16 @@ def _is_subsequence(small, big):
 
 
 def test_hides_at_least_what_round_five_hid():
-    texts = list(_corpus(3000))
+    s1, s2 = _ssn("531", "72", "4086"), _ssn("273", "81", "6495")
+    # seeds: an SSN cut out of an account span, out of a license span beside a glued one, and under an e-mail span
+    texts = ["Acct 12345" + s1, "DL 12345" + s1 + "12345" + s2, s1 + "-12345678901-4000someone@example.com"]
+    texts += list(_corpus(3000))
     for text in texts:
         digits = [k for k, ch in enumerate(text) if ch.isdigit()]
         spans = detect.find_spans(text)
+        # sorted and non-overlapping, so a cut span's pieces tile what it covered
+        assert all(s < e for s, e, _, _ in spans), ("empty span", text)
+        assert all(a[1] <= b[0] for a, b in zip(spans, spans[1:])), ("overlap", text)
         new_cov = _covered(spans, len(text))
         old_cov = _covered(frozen.find_spans(text), len(text))
         assert all(new_cov[k] for k in digits if old_cov[k]), ("find_spans", text)

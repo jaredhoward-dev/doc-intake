@@ -362,3 +362,18 @@ def test_money_card_hooks_shape_the_page(records, hooks):
     other = dict(t, task="paystub")
     html = preview.preview_html(other, "paystub-x.json", fx.load_profile("paystub"))
     assert "host-extra\">" not in html and "If approved: book" not in html
+
+
+def test_redaction_boxes_cover_every_piece_of_a_cut_span():
+    # a fused SSN cut out of an account span: find_spans gives two touching pieces, and each piece's own box (and the
+    # whole value's word) is in the redaction list
+    ssn = "531" + "-72-" + "4086"  # made up, built at run time
+    text = "Acct 12345" + ssn + " Total 5.00"
+    words = [("Acct", 0, 0, 10, 5), ("12345" + ssn, 12, 0, 60, 5), ("Total", 62, 0, 72, 5), ("5.00", 74, 0, 82, 5)]
+    spans = detect.find_spans(text)
+    assert [k for _, _, k, _ in spans] == ["account", "ssn"]
+    reds = snap.redaction_boxes(text, words)
+    for s, e, _, _ in spans:
+        box = snap.locate(text, (s, e), words)
+        assert box is not None and box in reds, (s, e, box, reds)
+    assert (12, 0, 60, 5) in reds and (62, 0, 72, 5) not in reds

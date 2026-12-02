@@ -582,3 +582,38 @@ def test_value_spot():
     assert fx.value_spot("Paid to Example Co", None, "Ex") is None  # under three characters: too common to place
     assert fx.value_spot("Paid to Example Co", None, "Other Co") is None
     assert fx.value_spot("Paid to Example Co", None, None) is None
+
+
+FUSED = TWO_TOTALS.replace(f"Account {ACCOUNT}", "Account 12345" + "531" + "-72-" + "4086")  # made-up SSN, fused
+
+
+def test_a_next_candidate_on_a_fused_ssn_is_dropped_as_an_ssn(rec, capsys, monkeypatch):
+    """The extract path (_extract_doc with a rejection) counts a value on a fused SSN cut out of an account span as one
+    ssn, as fields does, and the value never reaches the task file or the output."""
+    from doc_intake import fields as fx
+    real = fx.extract
+    value = FUSED.split("Account ")[1].split("\n")[0]
+    ssn = value[5:]
+
+    def fake(prof, pages, src, keep_span=False, rejected=()):
+        recs, dropped, plans = real(prof, pages, src, keep_span, rejected)
+        if rejected:  # the re-read with the rejection: hand back the fused value's spot as the total
+            s = FUSED.index(value)
+            for r in recs:
+                if r["field"] == "total":
+                    r.update(value=value, span=[s, s + len(value)], label="total")
+        return recs, dropped, plans
+
+    drop(rec, "fused.txt", FUSED)
+    assert run(["fields", "--task", "receipt", "inbox/fused.txt"]) == 0
+    (t,) = _tasks(rec)
+    before = _load(t)["dropped"]
+    monkeypatch.setattr(fx, "extract", fake)
+    capsys.readouterr()
+    assert _wrong([t.name, "--doc", "1", "--field", "total"]) == 0
+    out = capsys.readouterr()
+    after = _load(t)
+    added = {k: n - before.get(k, 0) for k, n in after["dropped"].items() if n != before.get(k, 0)}
+    assert added == {"ssn": 1}, (before, after["dropped"])
+    for piece in (ssn, ssn.replace("-", ""), ssn[-4:]):
+        assert piece not in t.read_text() and piece not in out.out + out.err

@@ -115,8 +115,9 @@ def redaction_boxes(page_text, words):
         b = locate(page_text, (s, e), words)
         if b:
             out.append(b)
-    # the same digits elsewhere in the word list (a different reading order) are blacked out too; spans that touch
-    # (a fused SSN cut out of an account span) are one stretch here, so a word holding all of it still matches
+    # the same digits elsewhere in the word list (a different reading order) are blacked out too. Any spans that touch
+    # are joined into one stretch here, not only the pieces of a span cut around a fused SSN, so a word holding all of
+    # such a value still matches; joining unrelated neighbours only blacks out more
     runs = []
     for s, e, _kind, _ in spans:
         if runs and s <= runs[-1][1]:

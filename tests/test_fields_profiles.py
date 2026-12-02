@@ -973,3 +973,27 @@ def test_offer_returns_false_only_for_a_rejection():
     assert ex.offer("g", None, None, "v", "money", "$1", 1, "total", "x", (third, third + 2)) is True  # slice of more
     assert [r["value"] for r in ex.records()] == ["$15.00"]
     assert ex.dropped == {"account": 1}
+
+
+def test_a_fused_ssn_in_an_account_value_is_dropped_as_an_ssn():
+    # an SSN fused onto a short account value: find_spans cuts it out of the account span; the value never reaches the
+    # result, and it counts once, as the SSN
+    value = "12345" + SSN
+    for prof, text in ((_one("ref", ["acct"]), f"Acct {value}\n"),
+                       (_one("ref", ["acct", ["buyer signs", "line"]]), f"Acct {value}     Buyer Signs X\n")):
+        recs, dropped, _ = fx.extract(prof, [(1, text)], "x")
+        assert recs == [] and dropped == {"ssn": 1}
+        assert SSN not in json.dumps(recs) and "6495" not in json.dumps(recs)
+
+
+def test_a_value_reached_on_two_pieces_of_one_cut_span_counts_once():
+    # two rules reach the same hidden value, one on the account piece and one on the SSN piece: keyed on the span both
+    # were cut from, so it counts once
+    text = "Acct 12345" + SSN
+    spans = detect.find_spans(text)
+    assert [k for _, _, k, _ in spans] == ["account", "ssn"]
+    (as_, ae, _, _), (ss, se, _, _) = spans
+    ex = fx.Extraction(_one("ref", ["acct"]))
+    ex.offer("g", None, None, "v", "ref", text[as_:ae], 1, "acct", "x", (as_, ae), spans)
+    ex.offer("g", None, None, "v", "ref", text[ss:se], 1, "acct", "x", (ss, se), spans)
+    assert ex.records() == [] and sum(ex.dropped.values()) == 1
