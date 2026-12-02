@@ -422,7 +422,7 @@ def test_ssn_shaped_group_beside_a_number_without_a_card(text, want_red, want_co
     ("{ssn}1111111111", "[SSN]-[NUMBER]", {"ssn": 1, "long-number": 1}),
     ("{ssn}4111-1111-1111-1111 end", "[SSN][NUMBER] end", {"ssn": 1, "long-number": 1}),
     # a short run, but an account span already reaches into the SSN: all of it goes, under a digitless tag
-    ("Acct 12345{ssn}", "Acct [ACCOUNT]", {"account": 1}),
+    ("Acct 12345{ssn}", "Acct [ACCOUNT]", {"account": 1, "ssn": 1}),
     # fused on both sides, onto dotted or spaced groups, onto a run longer than any card, an ITIN, after a date
     ("1234567890{ssn}1111111111", "[NUMBER]-[SSN]-[NUMBER]", {"long-number": 2, "ssn": 1}),
     ("1234.5678.90{ssn}", "[NUMBER][SSN]", {"long-number": 1, "ssn": 1}),
@@ -491,11 +491,11 @@ def test_valid_shape_overlapping_a_fused_one_is_hidden_with_it():
     ("Driver license {ssn}-4111-1111 4111111111111111", "Driver license [SSN]-[DRIVERS-LICENSE] [CARD-last4:1111]",
      {"ssn": 1, "drivers-license": 1, "card": 1}),
     ("Driver license 9999999999.{ssn}-1234 5678 9012", "Driver license [DRIVERS-LICENSE].[DRIVERS-LICENSE] 5678 9012",
-     {"drivers-license": 2}),
+     {"drivers-license": 2, "ssn": 1}),
     ("Driver license 12345678901-{ssn}-12345678", "Driver license [DRIVERS-LICENSE][DRIVERS-LICENSE]",
-     {"drivers-license": 2}),
+     {"drivers-license": 2, "ssn": 1}),
     ("Driver license 12345678901-{ssn}--12", "Driver license [DRIVERS-LICENSE][DRIVERS-LICENSE]",
-     {"drivers-license": 2}),
+     {"drivers-license": 2, "ssn": 1}),
 ])
 def test_glued_ssn_account_tail_digitless(text, want_red, want_counts):
     text = text.format(ssn=SSN)
@@ -535,7 +535,7 @@ def test_glued_ssn_inside_an_email_span():
     # the digits run into an e-mail's local part: the e-mail hides it all, as in round 5
     text = SSN + "-12345678901-4000someone@example.com end"
     red, c = detect.redact(text)
-    assert red == "[EMAIL] end" and c == {"email": 1}, red
+    assert red == "[EMAIL] end" and c == {"email": 1, "ssn": 1}, red
 
 
 @pytest.mark.parametrize("text,want_red,want_counts", [
@@ -904,3 +904,56 @@ def test_w2_pdf_fields(rec):
     for bad in (SSN, EIN, "A1B2C3", "1234567"):
         assert bad not in raw
     assert task["approved"] is False and mode(t) == 0o600
+
+
+@pytest.mark.parametrize("text,want_red,want_counts", [
+    # an SSN fused onto a short account value, before or after it: the account span hides it whole, and the SSN is
+    # counted too, once (a host holding files or reporting dropped values on SSN counts sees it)
+    ("Acct 12345{ssn}", "Acct [ACCOUNT]", {"account": 1, "ssn": 1}),
+    ("Account: 12345{ssn} end", "Account: [ACCOUNT] end", {"account": 1, "ssn": 1}),
+    ("Acct {ssn}12345", "Acct [ACCOUNT]", {"account": 1, "ssn": 1}),
+    ("Acct 12345{itin}", "Acct [ACCOUNT]", {"account": 1, "itin": 1}),
+    # hidden inside a driver license value: counted as well
+    ("DL 12345{ssn}", "DL [DRIVERS-LICENSE]", {"drivers-license": 1, "ssn": 1}),
+    # already counted where its digits showed, or found by a label: still once
+    ("Acct 1234567890{ssn}", "Acct [ACCOUNT]-[SSN]", {"account": 1, "ssn": 1}),
+    ("Card 4111111111111111{ssn}", "Card [NUMBER]-[SSN]", {"long-number": 1, "ssn": 1}),
+    ("SSN: 12345{ssn}", "SSN: [NUMBER][SSN]", {"long-number": 1, "ssn": 1}),
+])
+def test_fused_ssn_hidden_under_another_tag_is_counted(text, want_red, want_counts):
+    itin = _ssn_like("9" + "12", "78", "1234")
+    text = text.format(ssn=SSN, itin=itin)
+    red, c = detect.redact(text)
+    assert red == want_red and c == want_counts, (red, c)
+    # find_spans reports the same kinds, once each, and still covers every digit it covered
+    spans = detect.find_spans(text)
+    assert detect.counts(spans) == want_counts, spans
+    assert all(any(s <= k < e for s, e, _, _ in spans) for k, ch in enumerate(text) if ch.isdigit())
+    assert not any(ch.isdigit() for _, _, _, tag in spans for ch in tag)
+
+
+def test_dash_joined_ssn_shape_in_an_account_is_not_an_ssn_count():
+    # a dash-joined SSN shape with no card or long number in the run is not read as an SSN (Limits): the account tag
+    # loses its digits, and the counts stay the account's
+    text = "Account: 12345-" + _ssn_like("273", "81", "6495") + "-1234"
+    assert detect.redact(text) == ("Account: [ACCOUNT]-1234", {"account": 1})
+    assert detect.counts(detect.find_spans(text)) == {"account": 1}
+
+
+def test_scan_counts_an_ssn_fused_into_an_account(rec, capsys):
+    # scan's table (reader.sensitive_counts over find_spans) shows the SSN hidden under the account tag, once
+    drop(rec, "stmt.txt", "Statement\nAcct 12345" + SSN + "\nTotal $12.50\n")
+    run(["scan"])
+    out = capsys.readouterr().out
+    assert "account 1" in out and "ssn 1" in out and "ssn 2" not in out and SSN not in out, out
+
+
+def test_redaction_boxes_still_match_a_word_holding_a_split_ssn():
+    # find_spans cuts a fused SSN out of the account span; the word list's copy of the whole value elsewhere (another
+    # reading order) is still blacked out, as it was when the span was one piece
+    from doc_intake import snapshots
+    value = "12345" + SSN
+    text = "Acct " + value
+    words = [("Acct", 0, 0, 10, 5), (value, 12, 0, 60, 5), (value, 0, 50, 48, 55)]
+    boxes = snapshots.redaction_boxes(text, words)
+    assert (12, 0, 60, 5) in boxes and (0, 50, 48, 55) in boxes, boxes

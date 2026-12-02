@@ -225,3 +225,18 @@ def test_frozen_copy_is_still_round_five():
     """The baseline can't be weakened quietly: the frozen copy must stay byte-for-byte the round-5 detector."""
     lines = (pathlib.Path(__file__).parent / "_detect_r5.py").read_text(encoding="utf-8").splitlines(keepends=True)
     assert hashlib.sha256("".join(lines[2:]).encode()).hexdigest() == FROZEN_SHA256
+
+
+def test_glued_ssns_are_counted_once():
+    # every glued or fused SSN or ITIN is counted, whether its digits showed, a span of its kind took it, or another
+    # kind's span (an account or license value, an e-mail) hid it whole; and none twice: redact and find_spans count
+    # at least what the frozen copy counted and the glued ones, at most both added up
+    kinds = ("ssn", "itin")
+    for text in _corpus(3000):
+        glued = [g for g in detect._context(text)[1] if g[2] in kinds]
+        new = sum(detect.redact(text)[1].get(k, 0) for k in kinds)
+        old = sum(frozen.redact(text)[1].get(k, 0) for k in kinds)
+        assert max(old, len(glued)) <= new <= old + len(glued), ("redact", text)
+        new = sum(detect.counts(detect.find_spans(text)).get(k, 0) for k in kinds)
+        old = sum(detect.counts(frozen.find_spans(text)).get(k, 0) for k in kinds)
+        assert max(old, len(glued)) <= new <= old + len(glued), ("find_spans", text)

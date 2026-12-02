@@ -748,7 +748,8 @@ def _context(text):
 def find_spans(text):
     """Non-overlapping spans [(start, end, kind, tag)], sorted by start: the round-5 spans, a glued SSN's digits they
     left hidden as that SSN, and a card or account tag without digits where its last four could be an SSN's (the
-    value holds or touches one) or a guess (an ambiguous or overlong card)."""
+    value holds or touches one) or a guess (an ambiguous or overlong card). A glued SSN another kind's span hid whole
+    is cut out of that span as its own (_split_absorbed), so counts() shows it."""
     base, glued, quiet, overlong = _context(text)
     taken = _Spans((s, e) for s, e, _, _ in base)
     added = []
@@ -770,7 +771,28 @@ def find_spans(text):
         if "-last4:" in tag and (glued_at.overlapping(s, e) or _digitless(k, s, e, text, quiet, overlong, in_ssn)):
             tag = f"[{k.upper()}]"
         out.append((s, e, k, tag))
-    return sorted(out + added)
+    return _split_absorbed(sorted(out + added), glued)
+
+
+def _split_absorbed(spans, glued):
+    """spans with each glued SSN or ITIN that no span of its kind touches (a span of another kind, an account or a
+    card's run, hid all its digits) cut out of the first span hiding it, as its kind, so the counts show it once. The
+    pieces cover what the span covered: nothing shows that was hidden. The piece before the SSN keeps the span's kind
+    and tag, a piece after it is a number when one came before (the span is counted once), its kind otherwise."""
+    for gs, ge, gk in glued:
+        if gk not in ("ssn", "itin") or any(s < ge and gs < e for s, e, k, _ in spans if k in ("ssn", "itin")):
+            continue
+        i = next((i for i, (s, e, _, _) in enumerate(spans) if s < ge and gs < e), None)
+        if i is None:
+            continue
+        s, e, k, tag = spans[i]
+        a, z = max(s, gs), min(e, ge)
+        pieces = [(s, a, k, tag)] if s < a else []
+        pieces.append((a, z, gk, TAGS[gk]))
+        if z < e:
+            pieces.append((z, e, k, tag) if s == a else (z, e, "long-number", TAGS["long-number"]))
+        spans[i:i + 1] = pieces
+    return spans
 
 
 def counts(spans):
@@ -795,6 +817,7 @@ def _redact_map(text, max_passes=3):
     chars, orig, tid = list(text), list(range(len(text))), [None] * len(text)
     bare = {}  # tag id -> the digitless tag, for tags that must lose their digits
     glued = None
+    as_ssn = set()
     cur, n = text, 0
     for p in range(max_passes):
         base, g, quiet, overlong = _context(cur)
@@ -803,6 +826,9 @@ def _redact_map(text, max_passes=3):
         if not base:
             break
         total.update(k for _, _, k, _ in base)
+        for s, e, k, _ in base:  # where an SSN or ITIN was counted, in text's positions
+            if k in ("ssn", "itin"):
+                as_ssn.update(o for o in orig[s:e] if o is not None)
         glued_at = _Spans((s, e) for s, e, _ in glued)
         ssns = _Spans([(s, e) for s, e, k, _ in base if k in ("ssn", "itin")])
 
@@ -858,6 +884,11 @@ def _redact_map(text, max_passes=3):
         if o is not None:
             kept.append(o)
         i += 1
+    # a glued SSN or ITIN whose digits another span hid whole (an account or card run reaching over it) is counted
+    # too, once: unless its digits showed above or a span of its kind already took part of it
+    for gs, ge, gk in glued or ():
+        if gk in ("ssn", "itin") and (gs, ge) not in seen and not any(o in as_ssn for o in range(gs, ge)):
+            total[gk] += 1
     return "".join(out), dict(total), kept
 
 

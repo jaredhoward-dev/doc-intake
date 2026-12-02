@@ -366,7 +366,8 @@ def _extract_doc(prof, pages, src, rejs):
         if any(_is_rejected(r, x, pages, prof) for x in rejs):
             continue
         sp = r.get("span")
-        kind = next((k for s, e, k, _ in spans.get(r["page"], []) if sp and sp[0] < e and s < sp[1]), None)
+        hit = [k for s, e, k, _ in spans.get(r["page"], []) if sp and sp[0] < e and s < sp[1]]
+        kind = next((k for k in hit if k in ("ssn", "itin")), hit[0] if hit else None)  # as fields.offer picks
         if kind:
             dropped[kind] = dropped.get(kind, 0) + 1
             continue
