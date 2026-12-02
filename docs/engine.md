@@ -73,7 +73,9 @@ when it is the same field (group, plan, row, name) and either the same candidate
 overlapping spot; a known sender whose name is not printed has no spot, so it matches on page and label) or the
 same value, read back from the page at the rejected spot, whatever label or spot reached it. The text is never
 changed, so a rejection never moves another field's value, and a record on a detector's region is still dropped and
-counted as fields does. The other documents' values are carried over unchanged, and
+counted as fields does: one hidden value (a detector span, or the span a fused SSN was cut from) counts once per
+document, however many fields, records or local-model candidates reach it, as an `ssn` or `itin` when it holds
+one. The other documents' values are carried over unchanged, and
 values the local model filled for that document are kept unless marked (`wrong` runs no model). The result is a
 new, unapproved task: it overwrites an unapproved task in place, and an approved one is kept, marked superseded
 and replaced by a `-vN` file, exactly as `fields --replaces` does. Approval never carries over: the user previews

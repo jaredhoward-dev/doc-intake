@@ -305,8 +305,8 @@ def test_a_next_candidate_on_a_detector_region_is_dropped(rec, capsys, monkeypat
     from doc_intake import fields as fx
     real = fx.extract
 
-    def fake(prof, pages, src, keep_span=False, rejected=()):
-        recs, dropped, plans = real(prof, pages, src, keep_span, rejected)
+    def fake(prof, pages, src, keep_span=False, rejected=(), seen=None):
+        recs, dropped, plans = real(prof, pages, src, keep_span, rejected, seen)
         if rejected:  # the re-read with the rejection: hand back the account number's spot as the total
             s = TWO_TOTALS.index(ACCOUNT)
             for r in recs:
@@ -595,8 +595,8 @@ def test_a_next_candidate_on_a_fused_ssn_is_dropped_as_an_ssn(rec, capsys, monke
     value = FUSED.split("Account ")[1].split("\n")[0]
     ssn = value[5:]
 
-    def fake(prof, pages, src, keep_span=False, rejected=()):
-        recs, dropped, plans = real(prof, pages, src, keep_span, rejected)
+    def fake(prof, pages, src, keep_span=False, rejected=(), seen=None):
+        recs, dropped, plans = real(prof, pages, src, keep_span, rejected, seen)
         if rejected:  # the re-read with the rejection: hand back the fused value's spot as the total
             s = FUSED.index(value)
             for r in recs:
@@ -616,4 +616,40 @@ def test_a_next_candidate_on_a_fused_ssn_is_dropped_as_an_ssn(rec, capsys, monke
     added = {k: n - before.get(k, 0) for k, n in after["dropped"].items() if n != before.get(k, 0)}
     assert added == {"ssn": 1}, (before, after["dropped"])
     for piece in (ssn, ssn.replace("-", ""), ssn[-4:]):
+        assert piece not in t.read_text() and piece not in out.out + out.err
+
+
+@pytest.mark.parametrize("text, kind", [(TWO_TOTALS, "account"), (FUSED, "ssn")])
+def test_two_records_on_one_hidden_value_count_once(rec, capsys, monkeypatch, text, kind):
+    """The defence-in-depth pass counts one hidden value once, however many records land on it: two fields handed
+    back on the same detector span (or on a fused SSN's two pieces, keyed on the span they were cut from) add one
+    count of its kind, not two, and the value reaches neither the task file nor the output."""
+    from doc_intake import fields as fx
+    real = fx.extract
+    value = text.split("Account ")[1].split("\n")[0]
+    at = text.index(value)
+    halves = [(at, at + 5), (at + 5, at + len(value))] if kind == "ssn" else [(at, at + len(value))] * 2
+
+    def fake(prof, pages, src, keep_span=False, rejected=(), seen=None):
+        recs, dropped, plans = real(prof, pages, src, keep_span, rejected, seen)
+        if rejected:  # the re-read with the rejection: two fields handed back on the one hidden value
+            for r, (s, e) in zip([r for r in recs if r["field"] in ("total", "tax")], halves):
+                r.update(value=text[s:e], span=[s, e])
+        return recs, dropped, plans
+
+    drop(rec, "v.txt", text)
+    assert run(["fields", "--task", "receipt", "inbox/v.txt"]) == 0
+    (t,) = _tasks(rec)
+    before = _load(t)["dropped"]
+    assert {"total", "tax"} <= set(_vals(_load(t)))
+    monkeypatch.setattr(fx, "extract", fake)
+    capsys.readouterr()
+    assert _wrong([t.name, "--doc", "1", "--field", "total"]) == 0
+    out = capsys.readouterr()
+    after = _load(t)
+    added = {k: n - before.get(k, 0) for k, n in after["dropped"].items() if n != before.get(k, 0)}
+    assert added == {kind: 1}, (before, after["dropped"])
+    assert f"{sum(after['dropped'].values())} dropped as sensitive" in out.out
+    digits = value.replace("-", "")
+    for piece in (value, digits, digits[-4:]):
         assert piece not in t.read_text() and piece not in out.out + out.err

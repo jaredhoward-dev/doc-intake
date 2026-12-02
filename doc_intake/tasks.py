@@ -77,7 +77,10 @@ def missing_fields(prof, records, plans):
     return out
 
 
-def _apply_model(prof, wanted, cands, records, plans, dropped, src_of_page):
+def _apply_model(prof, wanted, cands, records, plans, dropped, src_of_page, pages=(), seen=None):
+    """Keep the local model's candidates for the fields asked for; a sensitive one is dropped and counted once per
+    hidden value (fields.value_drop_key), sharing seen with the extraction of the same document."""
+    seen = set() if seen is None else seen
     allowed = {(f["group"], f["name"]): f["type"] for f in prof.get("fields", [])}
     want = {(w["group"], w["plan"], w["field"]) for w in wanted}
     added = 0
@@ -92,7 +95,7 @@ def _apply_model(prof, wanted, cands, records, plans, dropped, src_of_page):
         value = fx.normalize(ftype, value)
         kind = fx.sensitive(value, field)
         if kind:
-            dropped[kind] = dropped.get(kind, 0) + 1
+            fx.count_drop(dropped, seen, *fx.value_drop_key(pages, pno, value, kind))
             continue
         records.append({"group": g, "plan": plan, "row": None, "field": field, "value": value,
                         "file": src_of_page, "page": pno, "label": "local model"})
@@ -262,7 +265,8 @@ def cmd_fields(args, out=print):
         src, sha = rel(p), places.sha256(p)
         rejs = [x for x in carried if x.get("sha256") == sha]  # values the user marked wrong (wrong) stay out
         rejected += [x for x in rejs if x not in rejected]
-        records, dropped, plans = _extract_doc(prof, doc["pages"], src, rejs)
+        seen = set()  # the document's hidden values counted so far: each counts once across every pass
+        records, dropped, plans = _extract_doc(prof, doc["pages"], src, rejs, seen)
         where, _ = reader.run_bounded(locate.locate_values, p, reader.sniff(p), doc["pages"], records)
         for i, r in enumerate(records):
             r.pop("span", None)
@@ -272,7 +276,7 @@ def cmd_fields(args, out=print):
         if args.llm:
             red_pages = [(n, detect.redact(t)[0]) for n, t in doc["pages"]]
             cands, status = llm.fill_fields(red_pages, wanted, model)
-            _apply_model(prof, wanted, cands, records, plans, dropped, src)
+            _apply_model(prof, wanted, cands, records, plans, dropped, src, doc["pages"], seen)
             records[:] = [r for r in records if not any(_is_rejected(r, x, doc["pages"], prof) for x in rejs)]
             task["model"] = status
             wanted = missing_fields(prof, records, plans)
@@ -351,25 +355,26 @@ def _is_rejected(rec, rej, pages, prof=None):
     return fx.is_rejected(rec, rej, pages, _ftype(prof, rec) if prof else None)
 
 
-def _extract_doc(prof, pages, src, rejs):
+def _extract_doc(prof, pages, src, rejs, seen=None):
     """fx.extract over one document's pages, with the values the user marked wrong kept out: each rejection goes to
     the extractor, which turns the rejected candidate away before ranking, so the field takes its next-best
     candidate or, when there is none, is missing. A record that still matches a rejection, or that lands on a
     detector's region of the text, is dropped (and the second counted, as fields does): defence in depth, so a
-    rejection can never let a marked or sensitive value through."""
+    rejection can never let a marked or sensitive value through. seen (fields.extract's): the hidden values counted
+    so far, shared by both passes and the caller's later ones, so one value several records reach counts once."""
+    seen = set() if seen is None else seen
     if not rejs:
-        return fx.extract(prof, pages, src, keep_span=True)
-    records, dropped, plans = fx.extract(prof, pages, src, keep_span=True, rejected=rejs)
+        return fx.extract(prof, pages, src, keep_span=True, seen=seen)
+    records, dropped, plans = fx.extract(prof, pages, src, keep_span=True, rejected=rejs, seen=seen)
     spans = {n: detect.find_spans(t) for n, t in pages}
     keep = []
     for r in records:
         if any(_is_rejected(r, x, pages, prof) for x in rejs):
             continue
         sp = r.get("span")
-        hit = [k for s, e, k, _ in spans.get(r["page"], []) if sp and sp[0] < e and s < sp[1]]
-        kind = next((k for k in hit if k in ("ssn", "itin")), hit[0] if hit else None)  # as fields.offer picks
-        if kind:
-            dropped[kind] = dropped.get(kind, 0) + 1
+        got = fx.drop_key(r["page"], sp, spans.get(r["page"], [])) if sp else None  # as fields.offer keys and picks
+        if got:
+            fx.count_drop(dropped, seen, *got)
             continue
         keep.append(r)
     return keep, dropped, plans
