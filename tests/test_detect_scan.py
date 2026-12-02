@@ -4,11 +4,13 @@ fake host (tests/host.py) against a throwaway records root.
 
 Every value here is fake (see tests/helpers.py).
 """
+import bisect
 import json
 import os
 import random
 import re
 import shutil
+from collections import Counter
 
 import pytest
 
@@ -995,8 +997,9 @@ _A, _B, _C = _ssn_like("273", "81", "6495"), _ssn_like("531", "72", "4086"), _ss
     ("DL 12345" + _A + " " + _B, {"drivers-license": 1, "ssn": 2}),
     ("DL 12345" + _A + _B, {"drivers-license": 1, "ssn": 2}),
     ("DL 12345" + _A + "-" + _ssn_like("912", "70", "1234"), {"drivers-license": 1, "ssn": 1, "itin": 1}),
-    # a chain of three: redact's re-scans hide the rest as license values, and find_spans now does too
-    ("DL 12345" + _A + "-" + _B + "-" + _C, {"drivers-license": 3, "ssn": 1}),
+    # a chain of three: redact's re-scans hide the rest as license values, and find_spans now does too; each shape of
+    # the chain is counted once as well (_chain_links), the license values as the passes found them
+    ("DL 12345" + _A + "-" + _B + "-" + _C, {"drivers-license": 3, "ssn": 3}),
     ("Driver license 12345" + _A + "-" + _B + " end", {"drivers-license": 1, "ssn": 2}),
 ])
 def test_find_spans_covers_what_redacts_rescans_hide(text, want):
@@ -1038,14 +1041,59 @@ def test_find_spans_covers_the_letters_a_rescan_hides(text):
     assert all(a[1] <= b[0] for a, b in zip(spans, spans[1:])), spans
 
 
-def test_find_spans_on_a_chain_past_the_pass_cap():
-    # four links after a cut run: redact stops after three passes; find_spans covers whatever those passes hide, and
-    # what redact leaves showing past the cap, find_spans leaves too (it replays the same passes, no more)
-    text = "DL 12345" + _A + "-" + _B + "-" + _C + "-" + _ssn_like("912", "70", "1234")
+def _chain_hides_every_shape(text, shapes):
+    """No digit of any shape shows in redact, find_spans covers every letter and digit redact hides and every digit of
+    every shape, each shape is counted once, and both count alike."""
     spans = detect.find_spans(text)
-    red, _, kept = detect._redact_map(text)
+    red, rc, kept = detect._redact_map(text)
     kept = set(kept)
+    shape_at, pos = set(), 0
+    for sh in shapes:  # each shape's place in text, in order
+        a = text.index(sh, pos)
+        shape_at.update(range(a, a + len(sh)))
+        pos = a + len(sh)
+    assert not any(k in kept for k in shape_at if text[k].isdigit()), (text, red)
+    assert not any(ch.isdigit() for ch in red), red
+    starts, ends = [s for s, _, _, _ in spans], [e for _, e, _, _ in spans]
+
+    def cover(k):
+        i = bisect.bisect_right(starts, k) - 1
+        return i >= 0 and k < ends[i]
+
     hidden = [k for k, ch in enumerate(text) if ch.isalnum() and k not in kept]
-    assert all(any(s <= k < e for s, e, _, _ in spans) for k in hidden), (text, spans, red)
-    c, rc = detect.counts(spans), detect.redact(text)[1]
-    assert all(c.get(k, 0) <= rc.get(k, 0) for k in c if k not in ("ssn", "itin", "long-number")), (c, rc)
+    assert all(cover(k) for k in hidden), (text, spans, red)
+    assert all(cover(k) for k in shape_at if text[k].isdigit()), (text, spans)
+    assert all(a[1] <= b[0] for a, b in zip(spans, spans[1:])), spans
+    want = Counter(detect.ssn_kind(*sh.split("-")) for sh in shapes)
+    assert {k: rc.get(k, 0) for k in want} == dict(want), (rc, want)
+    assert detect.counts(spans) == rc, (detect.counts(spans), rc)
+
+
+def test_find_spans_on_a_chain_past_the_pass_cap():
+    # four links after a cut run: redact's passes stop after three, each a link further, and the last left the fourth
+    # shape's serial showing; every shape of a dash-joined chain the passes reach into is now hidden whole, in both
+    itin = _ssn_like("912", "70", "1234")
+    _chain_hides_every_shape("DL 12345" + _A + "-" + _B + "-" + _C + "-" + itin, [_A, _B, _C, itin])
+    # an SSN label: each pass takes one more shape, and the fourth showed whole
+    _chain_hides_every_shape("SSN: " + _A + "-" + _B + "-" + _C + "-" + itin, [_A, _B, _C, itin])
+
+
+@pytest.mark.parametrize("links", [5, 12, 60])
+def test_find_spans_on_a_long_chain(links):
+    # any length: the shapes cycle through valid SSNs and an ITIN, after a license value's cut run or a label
+    itin = _ssn_like("912", "70", "1234")
+    shapes = [[_A, _B, _C, itin][i % 4] for i in range(links)]
+    chain = "-".join(shapes)
+    for head in ("DL 12345", "SSN: ", "Driver license 12345", "Acct 12345"):
+        _chain_hides_every_shape(head + chain + " end", shapes)
+
+
+def test_a_chain_after_a_fused_number_is_hidden():
+    # the second shape used to show: the number value took 12345 and the first shape was glued; the chain rule hides it
+    _chain_hides_every_shape("SSN: 12345" + _A + "-" + _B, [_A, _B])
+
+
+def test_a_chain_nothing_reaches_stays():
+    # the chain rule only extends what a span already reaches into: a bare dash-joined run, read as an ID, stays
+    text = "Ref " + "-".join([_A, _B, _C]) + " end"
+    assert detect.find_spans(text) == [] and detect.redact(text) == (text, {})

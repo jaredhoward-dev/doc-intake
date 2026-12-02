@@ -752,9 +752,69 @@ def find_spans(text):
     is cut out of that span as its own (_split_absorbed), so counts() shows it. Then what redact's re-scans of its own
     output hide that these left showing (_rescanned): a span can end inside a dash-joined run, and the rest of the run
     only matches once the span is a tag (12345 then 273-81-6495-531-72-4086 after a DL label: the license value takes
-    the first shape and its dash, and the second shape, after a dash, is no SSN until that dash is gone)."""
+    the first shape and its dash, and the second shape, after a dash, is no SSN until that dash is gone). Last, each
+    shape of a dash-joined chain those spans reach into, hidden whole (_chained), as redact hides it: each pass
+    reaches one link further, so past its pass cap the rest of a longer chain would show."""
     ctx = _context(text)
-    return _rescanned(text, _first_spans(text, ctx), _rescans(text, ctx[0]))
+    spans = _rescanned(text, _first_spans(text, ctx), _rescans(text, ctx[0]))
+    return _chained(text, spans, ctx[1])
+
+
+_LINK = re.compile(r"(\d{3})-(\d{2})-(\d{4})(?!\d)")  # a ddd-dd-dddd shape, fused onto digits before it or not
+
+
+def _chain_links(text, hidden):
+    """Sorted [(start, end, kind)]: the valid ddd-dd-dddd shapes of each chain of two or more of them joined by single
+    dashes (273-81-6495-531-72-4086, the first fused onto digits or not) where hidden(start, end) holds for some
+    shape. One sweep: each search starts past the last chain, and each link is matched once."""
+    out, pos = [], 0
+    while True:
+        m = _LINK.search(text, pos)
+        if not m:
+            return out
+        runs, run = [], []
+        while m:
+            k = ssn_kind(*m.groups())
+            if k:
+                run.append((m.start(), m.end(), k))
+            else:
+                runs.append(run)
+                run = []
+            pos = m.end()
+            m = _LINK.match(text, pos + 1) if text[pos:pos + 1] == "-" else None
+        runs.append(run)
+        for run in runs:
+            if len(run) > 1 and any(hidden(s, e) for s, e, _ in run):
+                out.extend(run)
+
+
+def _chained(text, spans, glued):
+    """spans (sorted, non-overlapping) plus each shape of a dash-joined chain they reach into (_chain_links) that no
+    glued shape holds, hidden whole as its kind, as redact hides it: a shape another kind's span hides is cut out of it
+    (_split_absorbed), so it counts once, and each stretch of it spans left showing is added, counted once (the first,
+    unless a span of its kind already holds part of it). One sweep, with bisection: near-linear."""
+    covered = _Spans((s, e) for s, e, _, _ in spans)
+    glued_at = _Spans((s, e) for s, e, _ in glued)
+    links = [(s, e, k) for s, e, k in _chain_links(text, lambda s, e: bool(covered.overlapping(s, e)))
+             if not glued_at.overlapping(s, e)]
+    if not links:
+        return spans
+    spans = _split_absorbed(spans, links)
+    covered = _Spans((s, e) for s, e, _, _ in spans)
+    ssns = _Spans((s, e) for s, e, k, _ in spans if k in ("ssn", "itin"))
+    added = []
+    for gs, ge, gk in links:
+        first = ssns.overlapping(gs, ge)[0] if ssns.overlapping(gs, ge) else None
+        pos = gs
+        for ts, te in covered.overlapping(gs, ge) + [(ge, ge)]:
+            if pos < ts and re.search(r"\d", text[pos:ts]):
+                if first is None:
+                    first = (pos, ts)
+                    added.append((pos, ts, gk, TAGS[gk]))
+                else:
+                    added.append((pos, ts, gk, _Piece(TAGS[gk], first, False)))
+            pos = max(pos, te)
+    return sorted(spans + added) if added else spans
 
 
 def _rescans(text, base, max_passes=3):
@@ -839,14 +899,16 @@ def _split_absorbed(spans, glued):
         if i not in cuts:
             out.append((s, e, k, tag))
             continue
-        pos, extra = s, k
+        # a piece a cut already made (_chained cuts after _first_spans did) keeps its span: its count rides elsewhere
+        whole, extra = (tag.whole, None) if getattr(tag, "counted", True) is False else ((s, e), k)
+        pos = s
         for a, z, gk in cuts[i]:
             if pos < a:
-                out.append((pos, a, k, _Piece(tag, (s, e), False)))
-            out.append((a, z, gk, _Piece(TAGS[gk], (s, e), True, extra)))
+                out.append((pos, a, k, _Piece(tag, whole, False)))
+            out.append((a, z, gk, _Piece(TAGS[gk], whole, True, extra)))
             pos, extra = z, None
         if pos < e:
-            out.append((pos, e, k, _Piece(tag, (s, e), False)))
+            out.append((pos, e, k, _Piece(tag, whole, False)))
     return out
 
 
@@ -950,6 +1012,17 @@ def _redact_map(text, max_passes=3):
             pos = e
         chars, orig, tid = nc + chars[pos:], no + orig[pos:], nt + tid[pos:]
         cur = "".join(chars)
+    # each shape of a dash-joined chain the passes or a glued shape reach into is hidden too, as a glued shape: each
+    # pass reaches one link further, so past the pass cap the rest of a longer chain would show (_chain_links)
+    glued_at = _Spans((s, e) for s, e, _ in glued)
+    shown = bytearray(len(text))
+    for o in orig:
+        if o is not None:
+            shown[o] = 1
+    links = [(s, e, k) for s, e, k in _chain_links(text, lambda s, e: not all(shown[s:e]) or glued_at.overlapping(s, e))
+             if not glued_at.overlapping(s, e)]
+    if links:
+        glued = sorted(glued + links)
     # then the tags that lose their digits, and each stretch of a glued SSN's digits still showing, hidden as it
     glued_at = _Spans((s, e) for s, e, _ in glued)
     kinds = {(s, e): k for s, e, k in glued}

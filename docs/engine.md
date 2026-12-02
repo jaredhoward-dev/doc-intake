@@ -172,14 +172,18 @@ Read these before trusting it:
   out of that span as its own `[SSN]` span, covering the same characters; the pieces around it keep the span's kind
   and tag, and `counts` counts the span once. `find_spans` also re-scans as `redact` does (its spans replaced by
   their tags, up to three passes) and adds what those passes hide that it left showing, as their kind, so it covers
-  every letter and digit `redact` hides (past three passes neither hides more: a fourth dash-joined shape's serial
-  shows in both): a span can stop inside a dash-joined run (`DL 12345` then two SSNs joined by a dash: the license
-  value takes the first and its dash), and the rest only matches once that span is a tag. Each kind
+  every letter and digit `redact` hides: a span can stop inside a dash-joined run (`DL 12345` then two SSNs joined
+  by a dash: the license value takes the first and its dash), and the rest only matches once that span is a tag.
+  Each pass reaches one link further, so both then hide every valid `ddd-dd-dddd` shape of a chain of two or more
+  joined by single dashes that a span or a glued shape reaches into, whole, at any length, in one sweep (not more
+  passes, which would cost one pass per link); each shape counts once (`ssn`, `itin`). A chain nothing reaches into
+  stays, as other dash-joined IDs do (below). Each kind
   other than `ssn`, `itin` and numbers then counts at most what `redact` counts; `redact` can count more where its
   re-scans find a value again inside text already hidden (a second license). This makes `find_spans` cost about
   what `redact` costs. A dash-joined shape in an ID that is not read as an SSN (above) adds no `ssn` count, and
-  digits neither scan hides stay showing in both (`SSN: 12345` then two dash-joined SSNs leaves the second;
-  widening that is a detector change of its own).
+  digits neither scan hides stay showing in both (`SSN: 12345-` then two dash-joined SSNs, read as one ID; widening
+  that is a detector change of its own). `SSN: 12345` fused onto the same two used to leave the second; the chain
+  rule now hides it.
   A card tag shows the last four digits only
   when they are unambiguous: when overlapping Luhn-valid stretches in one run end at different groups, or a
   19-digit card's first sixteen are a card too, the tag is a plain `[CARD]`, since the last four could belong to a

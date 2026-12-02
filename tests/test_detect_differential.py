@@ -252,14 +252,16 @@ def test_glued_ssns_are_counted_once():
     kinds = ("ssn", "itin")
     for text in _corpus(3000):
         glued = [g for g in detect._context(text)[1] if g[2] in kinds]
+        # each shape of a dash-joined chain a span reaches into is counted once too (_chain_links): at most every link
+        links = len(detect._chain_links(text, lambda s, e: True))
         new = sum(detect.redact(text)[1].get(k, 0) for k in kinds)
         old = sum(frozen.redact(text)[1].get(k, 0) for k in kinds)
-        assert max(old, len(glued)) <= new <= old + len(glued), ("redact", text)
+        assert max(old, len(glued)) <= new <= old + len(glued) + links, ("redact", text)
         red_new = new
         new = sum(detect.counts(detect.find_spans(text)).get(k, 0) for k in kinds)
         old = sum(detect.counts(frozen.find_spans(text)).get(k, 0) for k in kinds)
         # find_spans also counts what redact's re-scans found (_rescanned), so its ceiling is redact's
-        assert max(old, len(glued)) <= new <= max(old + len(glued), red_new), ("find_spans", text)
+        assert max(old, len(glued)) <= new <= max(old + len(glued) + links, red_new), ("find_spans", text)
 
 
 def test_cutting_an_ssn_out_changes_no_other_count(monkeypatch):
