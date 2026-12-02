@@ -122,7 +122,7 @@ def test_hides_at_least_what_round_five_hid():
     bad = _ssn("000", "12", "3456")
     for head in ("SSN: ", "ssn # ", "Social Security No. ", "TIN ", "Tax ID: ", "ITIN ", "Ref ", "Order # ", "Tel "):
         texts += [head + bad + "-" + s2 + "-" + s1, head + bad + "-" + bad + "-" + s2 + " end"]
-    # seeds: a column gap after the label (to the old limit and past it), a label before digits fused onto the invalid
+    # seeds: a column gap after the label (46 spaces and wider), a label before digits fused onto the invalid
     # first shape, words holding TIN, and a newline after the label
     for head in ("SSN:" + " " * 8, "SSN:" + " " * 30, "SSN\t", "SSN" + " " * 46, "SSN" + " " * 47, "SSN 12345",
                  "Ref 12345", "CONTINUED ", "Martin ", "RETINA ", "Tax ID\n", "SSN\n\n"):
@@ -261,8 +261,8 @@ def test_glued_ssns_are_counted_once():
     kinds = ("ssn", "itin")
     for text in _corpus(3000):
         glued = [g for g in detect._context(text)[1] if g[2] in kinds]
-        # each valid shape of a dash-joined chain is counted once too (_chain_links): at most the chains' valid links
-        links = sum(1 for s, e, k in detect._chain_links(text) if k in kinds)
+        # each valid shape of a chain, and each lone shape, is counted once too (_shape_links): at most those
+        links = sum(1 for s, e, k in detect._shape_links(text) if k in kinds)
         new = sum(detect.redact(text)[1].get(k, 0) for k in kinds)
         old = sum(frozen.redact(text)[1].get(k, 0) for k in kinds)
         assert max(old, len(glued)) <= new <= old + len(glued) + links, ("redact", text)
@@ -340,8 +340,9 @@ def test_chains_count_each_shape_at_most_once():
 
 
 def _receipt_lines(n, seed=20301203):
-    """Seeded ordinary receipt and invoice lines with no ddd-dd-dddd shape: prices, dates, ISO dates, phones, ZIP+4,
-    quantities, times and SKUs of other shapes."""
+    """Seeded ordinary receipt and invoice lines: prices, dates, ISO dates and times, phones, ZIP+4, quantities, and
+    order, SKU, PO, policy, claim and tracking numbers in common layouts. Some of those layouts (a 4-2-4 policy or
+    claim number, a 5-2-4 or 8-2-4 SKU, ORD-123-45-67890, a dashed tracking number) hold a ddd-dd-dddd shape."""
     rng = random.Random(seed)
 
     def d(k):
@@ -352,41 +353,53 @@ def _receipt_lines(n, seed=20301203):
         lambda: f"Qty {rng.randint(1, 20)} @ {rng.randint(1, 99)}.{d(2)}", lambda: f"Tax {rng.randint(0, 99)}.{d(2)}",
         lambda: f"on {rng.randint(1, 12):02d}/{rng.randint(1, 28):02d}/20{d(2)}",
         lambda: f"Date 20{d(2)}-{rng.randint(1, 12):02d}-{rng.randint(1, 28):02d}",
+        lambda: f"at 20{d(2)}-{rng.randint(1, 12):02d}-{rng.randint(1, 28):02d}T{rng.randint(0, 23):02d}:{d(2)}:{d(2)}",
         lambda: f"{rng.randint(1, 12):02d}-{rng.randint(1, 28):02d}-20{d(2)}",
         lambda: f"Call {rng.randint(2, 9)}{d(2)}-{rng.randint(2, 9)}{d(2)}-{d(4)}",
-        lambda: f"Tel ({rng.randint(2, 9)}{d(2)}) {rng.randint(2, 9)}{d(2)}-{d(4)}",
+        lambda: f"Tel ({rng.randint(2, 9)}{d(2)}) {rng.randint(2, 9)}{d(2)}-{d(4)}", lambda: f"1-800-{d(3)}-{d(4)}",
         lambda: f"ZIP {d(5)}-{d(4)}", lambda: f"SKU {d(5)}-{d(2)}", lambda: f"Part {d(4)}-{d(2)}",
         lambda: f"Item {d(rng.randint(1, 5))}", lambda: f"SKU {d(3)}-{d(3)}-{d(3)}", lambda: f"Ref {d(2)}-{d(4)}",
         lambda: f"Invoice INV-20{d(2)}-{d(4)}", lambda: f"Order #{d(6)}", lambda: f"Time {rng.randint(0, 23)}:{d(2)}",
         lambda: f"Store {d(4)} Reg {d(2)} Trans {d(4)}", lambda: f"Lot {d(4)}-{d(3)}-{d(2)}",
         lambda: f"{rng.randint(1, 999)}.{d(2)}", lambda: f"Subtotal {rng.randint(1, 9)},{d(3)}.{d(2)}",
+        lambda: f"Order {d(3)}-{d(7)}-{d(7)}", lambda: f"PO {d(4)}-{d(4)}", lambda: f"SKU ABC-{d(4)}-{d(2)}",
+        lambda: f"Policy {rng.choice('ABCHP')}{d(9)}", lambda: f"Claim {d(2)}-{d(7)}",
+        lambda: f"Claim CLM-{d(4)}-{d(6)}",
+        lambda: f"ISBN 978-{d(1)}-{d(2)}-{d(6)}-{d(1)}", lambda: f"Pages {d(3)}-{d(2)}--{d(2)}",
+        # layouts that hold a ddd-dd-dddd shape: hidden when it is a valid one, the accepted cost (docs/engine.md)
+        lambda: f"Policy {d(4)}-{d(2)}-{d(4)}", lambda: f"Claim {d(4)}-{d(2)}-{d(4)}",
+        lambda: f"SKU {d(5)}-{d(2)}-{d(4)}", lambda: f"SKU {d(8)}-{d(2)}-{d(4)}",
+        lambda: f"ORD-{d(3)}-{d(2)}-{d(5)}", lambda: f"Tracking {d(10)}-{d(2)}-{d(4)}",
     ]
-    shape = re.compile(r"\d{3}-\d{2}-\d{4}")
-    out = []
-    while len(out) < n:
-        line = " ".join(rng.choice(pieces)() for _ in range(rng.randint(2, 6)))
-        if not shape.search(line):  # by construction almost never; a line that holds one is not ordinary
-            out.append(line)
-    return out
+    return [" ".join(rng.choice(pieces)() for _ in range(rng.randint(2, 6))) for _ in range(n)]
+
+
+_SHAPE = re.compile(r"(?=(\d{3})-(\d{2})-(\d{4}))")
 
 
 def test_ordinary_receipt_lines_get_no_ssn():
-    # hiding short fused runs and chains nothing reaches into reads no SSN out of ordinary receipt text: no ssn or
-    # itin count, and the output is what round 5 gave (only its own detectors, a phone for instance, hide anything)
-    lines = _receipt_lines(240)
-    assert len(lines) == 240
-    for line in lines:
+    # a line with no valid ddd-dd-dddd shape (an invalid one, 000-12-3456, included) reads no SSN: no ssn or itin
+    # count, and the output is what round 5 gave (only its own detectors, a phone for instance, hide anything). A line whose order, SKU, policy, claim or tracking
+    # number holds a valid shape has it hidden (the accepted cost), and find_spans counts as redact does
+    lines = _receipt_lines(400)
+    shaped = [ln for ln in lines if any(detect.ssn_kind(*m.groups()) for m in _SHAPE.finditer(ln))]
+    clean = [ln for ln in lines if ln not in shaped]
+    assert len(clean) >= 200 and len(shaped) >= 150, (len(clean), len(shaped))
+    for line in clean:
         red, c = detect.redact(line)
         assert not {"ssn", "itin"} & set(c), (line, red, c)
         assert (red, c) == frozen.redact(line), line
-        fc = detect.counts(detect.find_spans(line))
-        assert not {"ssn", "itin"} & set(fc), (line, fc)
-    page = "\n".join(lines)
+        assert not {"ssn", "itin"} & set(detect.counts(detect.find_spans(line))), line
+    page = "\n".join(clean)
     assert detect.redact(page) == frozen.redact(page)
+    for line in shaped:
+        red, c = detect.redact(line)
+        assert {"ssn", "itin"} & set(c), (line, red)
+        assert detect.counts(detect.find_spans(line)) == c, line
 
 
 def _new_shapes(n, seed=20301204):
-    """Seeded fake texts of the shapes hidden since the owner's call: a valid shape fused onto 1 to 5 digits (before,
+    """Seeded fake texts of short fused runs and unreached chains: a valid shape fused onto 1 to 5 digits (before,
     after or both), and a dash-joined chain nothing reaches into (valid and invalid links, an end fused or not),
     after an ordinary label or none, with ordinary text around."""
     rng = random.Random(seed)
@@ -411,7 +424,7 @@ def _new_shapes(n, seed=20301204):
 
 
 def test_new_shapes_find_spans_covers_what_redact_hides():
-    # each shape hidden since the owner's call: find_spans covers every letter and digit redact hides, the two count
+    # each short fused run and unreached chain: find_spans covers every letter and digit redact hides, the two count
     # alike, no tag shows a digit, and no digit of a valid shape shows
     cases = 0
     for text in _new_shapes(600):

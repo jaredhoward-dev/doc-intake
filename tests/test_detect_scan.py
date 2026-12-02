@@ -400,12 +400,12 @@ def test_ambiguous_card_run_tag_shows_no_digits_even_beside_a_glued_ssn():
     ("12345678901-{ssn}", "[NUMBER]-[SSN]", {"long-number": 1, "ssn": 1}),
     ("{ssn}-12345678901", "[SSN]-[NUMBER]", {"ssn": 1, "long-number": 1}),
     ("Ref 12345678901.{ssn}-2030 end", "Ref [NUMBER].[SSN]-2030 end", {"long-number": 1, "ssn": 1}),
-    # card-grouped digits without an issuer prefix and no group of 10+: nothing hidden, so the run gives up nothing
-    ("Order 2030.1111.2222.3333-{ssn}", "Order 2030.1111.2222.3333-{ssn}", {}),
-    # the shapes left to the owner stay as they are: after an expiry, after a double dash, beside bare 4-digit groups
-    ("Exp 12/29-{ssn}", "Exp 12/29-{ssn}", {}),
-    ("{ssn}-5555", "{ssn}-5555", {}),
-    ("Ref 2030--{ssn} end", "Ref 2030--{ssn} end", {}),
+    # a valid shape a dash touches, with no digit directly before or after it, is hidden on its own whatever the run
+    # holds: card-grouped digits without an issuer prefix, an expiry, a double dash, bare 4-digit groups stay
+    ("Order 2030.1111.2222.3333-{ssn}", "Order 2030.1111.2222.3333-[SSN]", {"ssn": 1}),
+    ("Exp 12/29-{ssn}", "Exp 12/29-[SSN]", {"ssn": 1}),
+    ("{ssn}-5555", "[SSN]-5555", {"ssn": 1}),
+    ("Ref 2030--{ssn} end", "Ref 2030--[SSN] end", {"ssn": 1}),
 ])
 def test_ssn_shaped_group_beside_a_number_without_a_card(text, want_red, want_counts):
     text = text.format(ssn=SSN)
@@ -514,8 +514,8 @@ def test_glued_ssn_account_tail_digitless(text, want_red, want_counts):
 
 
 def test_digits_after_a_labelled_ssn():
-    # an SSN found by its label, then a dash and more digits: the digits after it stay, as in round 5 (SSN-adjacent
-    # shapes are the owner's pending decision)
+    # an SSN found by its label, then a dash and more digits: the digits after it stay, as in round 5 (they are no
+    # ddd-dd-dddd shape)
     red, c = detect.redact("SSN: " + SSN + "-30722 end")
     assert red == "SSN: [SSN]-30722 end" and c == {"ssn": 1}, red
     # a date after the dash is left whole, so the DOB label still finds it
@@ -527,10 +527,10 @@ def test_digits_after_a_labelled_ssn():
 
 
 def test_account_tag_never_shows_ssn_serial():
-    # the account value holds an SSN-shaped group the SSN patterns don't find (glued on both sides, no card or long
-    # number in the run); its last four would be the SSN's serial, so the tag shows no digits
+    # the account value holds an SSN-shaped group glued on both sides by dashes; its last four would be the SSN's
+    # serial, so the tag shows no digits, and the shape it hides is counted as an SSN too
     red, c = detect.redact("Account: 12345-" + _ssn_like("273", "81", "6495") + "-1234")
-    assert red == "Account: [ACCOUNT]-1234" and c == {"account": 1}, red
+    assert red == "Account: [ACCOUNT]-1234" and c == {"account": 1, "ssn": 1}, red
     # an SSN-shaped group that ssn_kind rejects keeps the last four
     red, c = detect.redact("Account: 12345-" + _ssn_like("666", "81", "6495"))
     assert red == "Account: [ACCOUNT-last4:6495]" and c == {"account": 1}, red
@@ -576,8 +576,8 @@ def test_glued_ssn_beside_other_spans(text, want_red, want_counts):
 
 @pytest.mark.parametrize("text,want_red,want_counts", [
     ("1234567890-{ssn}", "[NUMBER]-[SSN]", {"long-number": 1, "ssn": 1}),  # ten digits: a long number
-    # nine digits is no long number, so the run gives up nothing: a known gap, with the owner's pending decision
-    ("123456789-{ssn}", "123456789-{ssn}", {}),
+    # nine digits is no long number, but the shape after the dash is hidden on its own; the nine digits stay
+    ("123456789-{ssn}", "123456789-[SSN]", {"ssn": 1}),
     ("12345678901-{bad}", "[NUMBER]-{bad}", {"long-number": 1}),  # area 666 is no SSN: one long number only
     ("12345678901-{itin}", "[NUMBER]-[ITIN]", {"long-number": 1, "itin": 1}),
 ])
@@ -623,10 +623,14 @@ def test_card_with_a_shorter_card_inside_shows_no_digits():
     assert red == "Card [CARD-last4:1111]-[SSN]" and c == {"card": 1, "ssn": 1}, red
 
 
-@pytest.mark.parametrize("text", ["Ref 2030-{ssn}-0001", "Part 12-{ssn}", "{ssn}-2030"])
-def test_ssn_shaped_group_in_an_id_without_a_card_is_unchanged(text):
-    # only a run holding a card or a hidden number gives up its glued SSN-shaped groups; plain IDs stay as before
-    assert detect.find_spans(text.format(ssn=SSN)) == []
+@pytest.mark.parametrize("text,want", [
+    ("Ref 2030-{ssn}-0001", "Ref 2030-[SSN]-0001"), ("Part 12-{ssn}", "Part 12-[SSN]"), ("{ssn}-2030", "[SSN]-2030"),
+])
+def test_ssn_shaped_group_in_an_id_without_a_card_is_hidden(text, want):
+    # a valid shape a dash joins into a plain ID is hidden on its own; the ID's other digits stay
+    text = text.format(ssn=SSN)
+    assert detect.redact(text) == (want, {"ssn": 1})
+    assert detect.counts(detect.find_spans(text)) == {"ssn": 1}
 
 
 def test_receipt_lines_stay_clean():
@@ -937,12 +941,21 @@ def test_fused_ssn_hidden_under_another_tag_is_counted(text, want_red, want_coun
     assert not any(ch.isdigit() for _, _, _, tag in spans for ch in tag)
 
 
-def test_dash_joined_ssn_shape_in_an_account_is_not_an_ssn_count():
-    # a dash-joined SSN shape with no card or long number in the run is not read as an SSN (Limits): the account tag
-    # loses its digits, and the counts stay the account's
+def test_dash_joined_ssn_shape_in_an_account_is_an_ssn_count():
+    # a dash-joined SSN shape the account value hides whole is counted as an SSN as well, once, in both: the account
+    # tag loses its digits, and find_spans cuts the shape out of the account span
     text = "Account: 12345-" + _ssn_like("273", "81", "6495") + "-1234"
-    assert detect.redact(text) == ("Account: [ACCOUNT]-1234", {"account": 1})
-    assert detect.counts(detect.find_spans(text)) == {"account": 1}
+    assert detect.redact(text) == ("Account: [ACCOUNT]-1234", {"account": 1, "ssn": 1})
+    assert detect.counts(detect.find_spans(text)) == {"account": 1, "ssn": 1}
+
+
+def test_an_ssn_fused_into_an_account_then_a_dash_joined_one_counts_alike():
+    # the account takes 12345 and the fused shape; the second shape, after a dash, is hidden on its own: both counted
+    # once, find_spans as redact
+    text = "Acct 12345" + SSN + "-" + _ssn_like("273", "81", "6495")
+    red, rc = detect.redact(text)
+    assert red == "Acct [ACCOUNT]-[SSN]" and rc == {"account": 1, "ssn": 2}, (red, rc)
+    assert detect.counts(detect.find_spans(text)) == rc
 
 
 def test_scan_counts_an_ssn_fused_into_an_account(rec, capsys):
@@ -978,7 +991,7 @@ def test_cut_span_pieces_survive_deepcopy_and_pickle():
 @pytest.mark.parametrize("text,cut", [
     ("Password: hunter2{ssn}", True),
     ("PIN: 1234{ssn}", True),
-    ("Secret: ab{ssn}cd", False),  # not read as a fused SSN (letters on both sides): the secret hides it, no ssn count
+    ("Secret: ab{ssn}cd", True),  # letters on both sides, no digit: a lone shape, counted under the secret too
 ])
 def test_fused_ssn_in_a_held_span_keeps_the_held_kind(text, cut):
     text = text.format(ssn=SSN)
@@ -1120,12 +1133,11 @@ def test_each_part_of_a_broken_chain_is_hidden_on_its_own(text, shapes):
     _chain_hides_every_shape(text, shapes)
 
 
-def test_a_lone_shape_after_a_double_dash_shows():
-    # a Limit, pinned (docs/engine.md): one shape is no chain, and after a double dash it is no SSN on its own either
-    # (as Ref 2030--<ssn> stays): the chain before the break is hidden, the lone shape after it shows
-    red, c = detect.redact("Acct # 98765" + _A + "-" + _B + "--" + _C)
-    assert red.endswith("--" + _C) and _A not in red and _B not in red, red
-    assert c["ssn"] == 2, c
+def test_a_lone_shape_after_a_double_dash_is_hidden():
+    # one shape is no chain, but a valid shape with no digit beside it is hidden on its own: the chain before the
+    # break and the lone shape after it are all hidden, each counted once
+    _chain_hides_every_shape("Acct # 98765" + _A + "-" + _B + "--" + _C, [_A, _B, _C])
+    assert detect.redact("Acct # 98765" + _A + "-" + _B + "--" + _C)[1]["ssn"] == 3
 
 
 def test_a_single_shape_is_no_chain():
@@ -1135,8 +1147,8 @@ def test_a_single_shape_is_no_chain():
 
 
 def test_a_part_number_chain_beside_invoice_text_is_hidden():
-    # a part number of dash-joined shapes beside ordinary invoice text: hidden as SSNs (the owner's call: an SSN
-    # missed can't be undone), the invoice text around it left as it was
+    # a part number of dash-joined shapes beside ordinary invoice text: hidden as SSNs (an SSN missed can't be
+    # undone), the invoice text around it left as it was
     _chain_hides_every_shape("Part no. " + _A + "-" + _B + "-" + _C + " end", [_A, _B, _C])
     text = "Part no. " + _A + "-" + _B + "-" + _C + " Total $1,234.56 Invoice INV-2030-0042"
     assert detect.counts(detect.find_spans(text)) == {"ssn": 3}
@@ -1152,8 +1164,7 @@ def test_a_span_that_absorbs_a_link_counts_once_per_shape(head):
     _chain_hides_every_shape(head + "-".join(shapes) + " end", shapes)
 
 def test_a_chain_nothing_reaches_is_hidden():
-    # a bare dash-joined run nothing reaches into is hidden as a lone shape is: Ref <ssn> was hidden while
-    # Ref <ssn>-<ssn> showed whole
+    # a bare dash-joined run nothing reaches into is hidden, as a lone shape (Ref <ssn>) is
     text = "Ref " + "-".join([_A, _B, _C]) + " end"
     _chain_hides_every_shape(text, [_A, _B, _C])
     assert detect.redact(text) == ("Ref [SSN]-[SSN]-[SSN] end", {"ssn": 3})
@@ -1179,10 +1190,59 @@ def test_a_chain_with_fused_ends_is_hidden(text, shapes, want):
 
 
 def test_a_year_month_stub_is_no_link():
-    # 2030-01-1234 reads as a dated reference, not 030-01-1234: no chain, and the shape glued after it by a dash is
-    # left as the other dash-joined IDs are (docs/engine.md, Limits)
+    # 2030-01-1234 reads as a dated reference, not 030-01-1234: no chain, and the shape after it is hidden on its own
     text = "Ref 2030-01-1234-" + _A + " end"
-    assert detect._chain_links(text) == [] and detect.redact(text) == (text, {})
+    assert detect._chain_links(text) == [] and detect.redact(text) == ("Ref 2030-01-1234-[SSN] end", {"ssn": 1})
+
+
+@pytest.mark.parametrize("text,shapes,want", [
+    # a stub then two or more valid links: the links hidden, the stub left alone
+    ("Ref 2030-01-1234-" + _A + "-" + _B + " end", [_A, _B], "Ref 2030-01-1234-[SSN]-[SSN] end"),
+    ("Ref 2030-01-1234-" + _A + "-" + _B + "-" + _C + " end", [_A, _B, _C], "Ref 2030-01-1234-[SSN]-[SSN]-[SSN] end"),
+    # a stub-first chain whose last link is fused onto digits: the fused one's run goes with it
+    ("Ref 2030-01-1234-" + _A + "-" + _B + "1234 end", [_A, _B], "Ref 2030-01-1234-[SSN]-[SSN][NUMBER] end"),
+])
+def test_a_stub_first_chain_hides_its_links_and_leaves_the_stub(text, shapes, want):
+    _chain_hides_every_shape(text.replace("2030-01-1234-", "x-"), shapes)  # the stub's digits show, by design
+    red, c = detect.redact(text)
+    assert red == want, red
+    assert detect.counts(detect.find_spans(text)) == c
+
+
+@pytest.mark.parametrize("label", ["SSN ", "TIN: ", "Tax ID "])
+def test_a_label_before_a_stub_first_chain_reads_the_stub_as_an_ssn(label):
+    # as _fused_ssns reads it: after an SSN or taxpayer-ID label the stub's 030-01-1234 is an SSN, fused onto the 2,
+    # and the chain after it is hidden too; the chain rule agrees (its first link is that shape)
+    text = label + "2030-01-1234-" + _A + "-" + _B + " end"
+    assert detect._chain_links(text)[0] == (len(label) + 1, len(label) + 12, "ssn")
+    red, c = detect.redact(text)
+    assert red == label + "[NUMBER][SSN]-[SSN]-[SSN] end" and c == {"long-number": 1, "ssn": 3}, (red, c)
+    assert detect.counts(detect.find_spans(text)) == c
+
+
+@pytest.mark.parametrize("head,stub", [("CONTINUED ", True), ("Martin ", True), ("TIN ", False), ("SSN: ", False)])
+def test_only_a_whole_word_label_overrides_the_stub(head, stub):
+    # CONTINUED and Martin hold TIN inside a word and are no label: 2030-01-1234567890 stays a dated reference
+    text = head + "2030-01-1234567890"
+    red, c = detect.redact(text)
+    if stub:
+        assert red == head + "2030-01-[NUMBER]" and c == {"long-number": 1}, red
+    else:
+        assert "ssn" in c and "1234" not in red, red
+    assert detect.counts(detect.find_spans(text)) == c
+
+
+@pytest.mark.parametrize("last", [_BAD, _A])
+def test_a_chain_end_fused_onto_more_than_19_digits(last):
+    # past 19 digits the fused tail is a long number of its own (the round-5 span); the shapes still hide whole
+    tail = "1234567890" * 3
+    text = "Ref " + _B + "-" + last + tail + " end"
+    red, c = detect.redact(text)
+    assert not any(ch.isdigit() for ch in red), red
+    assert c.get("ssn", 0) == (2 if last == _A else 1), c
+    assert detect.counts(detect.find_spans(text)) == c
+    spans = detect.find_spans(text)
+    assert all(any(s <= k < e for s, e, _, _ in spans) for k, ch in enumerate(text) if ch.isdigit())
 
 
 
@@ -1212,8 +1272,9 @@ def test_a_chain_after_another_label_is_hidden(label, links, shapes):
 @pytest.mark.parametrize("gap", [" " * 8, " " * 30, "\t", ": \t  ", " " * 46, " " * 47, " " * 200])
 def test_a_chain_after_any_column_gap_is_hidden(gap):
     # pdftotext -layout puts a wide column gap between a label and its value; a chain needs no label, so no gap, however
-    # wide (47 spaces and more once showed it), keeps it showing
+    # wide, keeps it showing
     _chain_hides_every_shape("SSN" + gap + "-".join([_BAD, _A, _B]) + " end", [_A, _B])
+
 
 @pytest.mark.parametrize("label", ["SSN 12345", "Tax ID: 98765", "SSN:  12"])
 def test_a_label_before_digits_fused_onto_an_invalid_first_shape(label):
@@ -1226,7 +1287,7 @@ def test_a_label_before_digits_fused_onto_an_invalid_first_shape(label):
 
 @pytest.mark.parametrize("head", ["CONTINUED ", "Martin ", "RETINA ", "Ref 12345"])
 def test_a_chain_after_a_word_holding_tin_is_hidden(head):
-    # CONTINUED, Martin and RETINA hold TIN inside and are no label, but a chain needs none now: hidden all the same
+    # CONTINUED, Martin and RETINA hold TIN inside and are no label, but a chain needs none: hidden all the same
     text = head + "-".join([_BAD, _A]) + " end"
     _chain_hides_every_shape(text, [_A])
     assert detect.redact(text) == (head.rstrip("0123456789") + "[NUMBER]-[SSN] end", {"ssn": 1})

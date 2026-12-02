@@ -17,8 +17,10 @@ Known gaps, each with what was seen. Fake data only in any example.
   `Item 12345<ssn>`), and a dash-joined chain of shapes holding a valid one, whatever reaches into it (`Ref
   <ssn>-<ssn>`, or after `Order #` or `Tel`). The cost: an ID in 4-2-4 to 8-2-4 form, a long head with a valid
   3-2-4 tail (`Tracking 9400111899-12-3456`), or a part number made of 3-2-4 groups is hidden as an SSN and its
-  field dropped. Still showing: a year-month stub (`2030-01-1234567890`), a chain of invalid shapes only, and a lone
-  shape after a double dash or other dash-joined IDs (docs/engine.md, Limits).
+  field dropped, and so is a valid shape any dash or word touches (`Smith--<ssn>`, `ORD-<ssn>`, `<ssn>-`), so 4-2-4
+  policy and claim numbers, 5-2-4 and 8-2-4 SKUs and `ORD-123-45-67890` lose their field too. Still showing: a
+  year-month stub (`2030-01-1234567890`, unless an SSN or tax-ID label is before it), a chain of invalid shapes only,
+  and the digits a dash joins to a hidden shape (docs/engine.md, Limits).
   Kept as they are, also decided: a dashed tracking number with a valid 3-2-4 tail is hidden as an SSN, and a
   sales-tax ID written as `ddd-dd-dddd` counts as `ssn` and its field is dropped (sole proprietors often use the
   SSN there). Don't reopen these without a new reason.
