@@ -19,8 +19,9 @@ Known gaps, each with what was seen. Fake data only in any example.
   - A long head with a valid 3-2-4 tail (`Tracking 9400111899-12-3456`) is hidden as an SSN, so its
     field is dropped.
   - A chain of SSN shapes joined by single dashes is hidden once a span or a glued shape reaches into it
-    (`SSN: 12345<ssn>-<ssn>`, `Acct 12345<ssn>-<ssn>`, a license run of any length). A chain that nothing
-    reaches into (`Ref <ssn>-<ssn>`) still stays as an ID. Hiding that too widens what counts as an SSN, like
+    (`SSN: 12345<ssn>-<ssn>`, `Acct 12345<ssn>-<ssn>`, a license run of any length), or when it starts a few
+    characters after an SSN or tax-ID label, even with an invalid first shape (`SSN: 000-12-3456-<ssn>`). A
+    chain that nothing reaches into (`Ref <ssn>-<ssn>`, or after `Order #` or `Tel`) still stays as an ID. Hiding that too widens what counts as an SSN, like
     the shapes in the SSN-shape decision.
   Widening the first rule or narrowing the second is the owner's decision, made together with the SSN-shape widening.
 - **`wrong` can miscount a value the local model reached.** `fields --llm` counts a hidden value once per

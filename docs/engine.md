@@ -180,8 +180,8 @@ Read these before trusting it:
   chain (`000-12-3456`) does not end it: its digits are hidden as a number and not counted. A chain that starts a
   few characters after an SSN, social security, ITIN, TIN or tax ID label (the fused-shape label) counts as reached,
   so one whose first shape is invalid (which gets no span of its own) is hidden too. A chain nothing reaches
-  into stays, as other dash-joined IDs do (below), and so does one after any other label (`Ref`, `Order #`, `Tel`). A chain ends at anything but a single dash: past a space or a
-  double dash the shapes are a separate value: one shape after a space is still an SSN, but one after a double dash,
+  into stays, as other dash-joined IDs do (below), and so does one after any other label (`Ref`, `Order #`,
+  `Tel`). A chain ends at anything but a single dash: past a space or a double dash the shapes are a separate value: one shape after a space is still an SSN, but one after a double dash,
   or a dash-joined run of them after either that nothing reaches into, shows. Each kind
   other than `ssn`, `itin` and numbers then counts at most what `redact` counts; `redact` can count more where its
   re-scans find a value again inside text already hidden (a second license). This makes `find_spans` cost about
