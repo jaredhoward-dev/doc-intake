@@ -688,16 +688,22 @@ def drop_key(page, span, spans):
     return (page, s, e), k
 
 
-def value_drop_key(pages, page, value, kind):
+def value_drop_key(pages, page, value, kind, cache=None):
     """(key, kind) for a sensitive value with no spot of its own (the local model's): the detector span on its page
     that reads as the same value (letters and digits, case ignored), so a model candidate on a value the extractor
     already counted counts nothing, else a key of the page and the value itself (held in memory only, never
-    written) so several candidates on one value count once."""
+    written) so several candidates on one value count once. cache: page -> its find_spans, kept by the caller so
+    a model that returns many sensitive values scans each page once."""
     norm = lambda x: re.sub(r"[\W_]", "", str(x)).casefold()  # noqa: E731
     want = norm(value)
+    if not want:
+        return (page, "value", want), kind
     text = dict(pages).get(page, "")
+    cache = {} if cache is None else cache
+    if page not in cache:
+        cache[page] = detect.find_spans(text)
     hit = []
-    for s, e, k, t in detect.find_spans(text) if want else ():
+    for s, e, k, t in cache[page]:
         ws, we = getattr(t, "whole", (s, e))
         if want in (norm(text[s:e]), norm(text[ws:we])):
             hit.append(((page, ws, we), k))

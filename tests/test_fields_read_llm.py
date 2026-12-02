@@ -453,17 +453,19 @@ def test_a_model_value_equal_to_a_rejected_one_is_removed(rec, monkeypatch, mode
     assert got == ([model_value] if kept else [])
     assert ("receipt.total" in task["missing"]) is not kept
 
+
+@pytest.mark.parametrize("times", [1, 2])
 @pytest.mark.parametrize("text, value, kind", [
     (f"Invoice #   {CARD}\nAmount due   $10.00\n", CARD, "card"),         # fields already counted it
     (f"Invoice\nAmount due   $10.00\nNote {SSN}\n", SSN, "ssn"),           # on the page, no field reached it
     ("Invoice\nAmount due   $10.00\n", SSN, "ssn"),                         # not on the page at all
 ])
-def test_model_candidates_on_one_hidden_value_count_once(rec, monkeypatch, capsys, text, value, kind):
-    """fields --llm: the local model (faked here) hands back one sensitive value twice for a missing field. It is
-    dropped, counted once for the document (once with the extractor's own count when fields reached the same
-    value first), and never reaches the task file or the output."""
+def test_model_candidates_on_one_hidden_value_count_once(rec, monkeypatch, capsys, text, value, kind, times):
+    """fields --llm: the local model (faked here) hands back one sensitive value, once or twice, for a missing
+    field. It is dropped, counted once for the document (once with the extractor's own count when fields reached
+    the same value first: a card under "Invoice #" gives card 1), and never reaches the task file or the output."""
     def fake_fill(pages, wanted, model, call=None):
-        return [(1, "invoice", None, "invoice_number", value)] * 2, "ok"
+        return [(1, "invoice", None, "invoice_number", value)] * times, "ok"
 
     monkeypatch.setattr(llm, "fill_fields", fake_fill)
     drop(rec, "inv.txt", text)

@@ -22,3 +22,9 @@ Known gaps, each with what was seen. Fake data only in any example.
     `Acct 12345<ssn>-<ssn>`) leave the second SSN, or its last six digits, showing in both `redact` and
     `find_spans`. Hiding it widens what counts as an SSN, like the shapes in the SSN-shape decision.
   Widening the first rule or narrowing the second is the owner's decision, made together with the SSN-shape widening.
+- **`wrong` can miscount a value the local model reached.** `fields --llm` counts a hidden value once per
+  document, so a model candidate on a value the extractor already counted adds nothing. `wrong` re-runs only the
+  extractor and swaps its old count for its new one: if the re-run no longer reaches that value, the total loses
+  it (pinned in `tests/test_wrong.py`), and if it newly reaches a value only the model counted, the total counts
+  it twice. Fixing it needs each document's merged keys kept with the task, which the task file never holds;
+  `fields --replaces --llm` recounts from scratch.

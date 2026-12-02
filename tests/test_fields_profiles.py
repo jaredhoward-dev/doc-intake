@@ -997,3 +997,71 @@ def test_a_value_reached_on_two_pieces_of_one_cut_span_counts_once():
     ex.offer("g", None, None, "v", "ref", text[as_:ae], 1, "acct", "x", (as_, ae), spans)
     ex.offer("g", None, None, "v", "ref", text[ss:se], 1, "acct", "x", (ss, se), spans)
     assert ex.records() == [] and sum(ex.dropped.values()) == 1
+
+
+# ---------------------------------------------------------------- counting a dropped value once
+LABEL_ONLY = "1234567"  # made up: no detector flags it alone, an account detector does after "Account number"
+
+
+def test_a_label_sensitive_value_two_rules_reach_counts_once():
+    """A value sensitive only with its label ("Account number" then digits) is keyed on its own spot: two rules
+    offering it at that spot count one account, and the caller's seen set holds that one key."""
+    assert fx.sensitive(LABEL_ONLY) is None and fx.sensitive(LABEL_ONLY, "Account number") == "account"
+    seen = set()
+    ex = fx.Extraction(_one("ref", ["account number"]), seen=seen)
+    for order in (1, 2):
+        ex.offer("g", None, None, "v", "ref", LABEL_ONLY, 1, "Account number", "x", (15, 22), order=order)
+    assert ex.records() == [] and ex.dropped == {"account": 1} and seen == {(1, 15, 22)}
+
+
+def test_a_label_sensitive_value_without_a_spot_counts_every_time():
+    """With no spot (span None) there is nothing to key on: each offer counts, and seen stays empty."""
+    seen = set()
+    ex = fx.Extraction(_one("ref", ["account number"]), seen=seen)
+    for order in (1, 2):
+        ex.offer("g", None, None, "v", "ref", LABEL_ONLY, 1, "Account number", "x", order=order)
+    assert ex.records() == [] and ex.dropped == {"account": 2} and seen == set()
+
+
+def test_extract_fills_the_callers_seen_set_once_per_value():
+    seen = set()
+    recs, dropped, _ = fx.extract(_one("ref", ["account number"]), [(1, f"Account number   {LABEL_ONLY}\n")], "x",
+                                  seen=seen)
+    assert recs == [] and sum(dropped.values()) == 1 and len(seen) == 1
+
+
+def test_drop_key_counts_a_cut_span_as_its_ssn_whichever_piece_comes_first():
+    """Two pieces cut out of one span (detect._Piece): either piece gives the span's key, and the kind is the SSN's
+    even when the account piece is the one reached."""
+    whole = (0, 16)
+    spans = [(0, 5, "account", detect._Piece("[ACCOUNT]", whole)), (5, 16, "ssn", detect._Piece("[SSN]", whole))]
+    assert fx.drop_key(1, (0, 3), spans) == ((1, 0, 16), "ssn")
+    assert fx.drop_key(1, (6, 9), spans) == ((1, 0, 16), "ssn")
+    assert fx.drop_key(1, (0, 16), spans[::-1]) == ((1, 0, 16), "ssn")
+    assert fx.drop_key(1, (20, 25), spans) is None
+
+
+@pytest.mark.parametrize("text, value", [
+    ("Card " + CARD[:4] + " " + CARD[4:8] + " " + CARD[8:12] + " " + CARD[12:], CARD),  # spaces on the page only
+    ("MBI " + "1EG4-TE5-MK73", "1eg4te5mk73"),                                          # case and dashes
+])
+def test_value_drop_key_finds_the_span_across_separators_and_case(text, value):
+    ((s, e, k, _),) = detect.find_spans(text)
+    assert fx.value_drop_key([(1, text)], 1, value, "x") == ((1, s, e), k)
+
+
+def test_value_drop_key_off_the_page_keys_on_the_value_and_uses_the_cache():
+    assert fx.value_drop_key([(1, "Nothing here")], 1, SSN, "ssn") == ((1, "value", SSN.replace("-", "")), "ssn")
+    text = "Card " + CARD
+    cache = {}
+    ((s, e, _, _),) = detect.find_spans(text)
+    assert fx.value_drop_key([(1, text)], 1, CARD, "card", cache)[0] == (1, s, e) and 1 in cache
+    cache[1] = []  # a cached page is not scanned again
+    assert fx.value_drop_key([(1, text)], 1, CARD, "card", cache)[0] == (1, "value", CARD)
+
+
+def test_count_drop_counts_once_per_key_and_every_time_without_one():
+    dropped, seen = {}, set()
+    for key in ((1, 0, 5), (1, 0, 5), None, None):
+        fx.count_drop(dropped, seen, key, "account")
+    assert dropped == {"account": 3} and seen == {(1, 0, 5)}

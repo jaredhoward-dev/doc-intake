@@ -9,7 +9,7 @@ import pytest
 
 import host
 from doc_intake import places, preview, tasks
-from helpers import ACCOUNT, FAKES, drop, run
+from helpers import ACCOUNT, CARD, FAKES, drop, run
 
 TASKS = (host.STATE, "tasks")
 
@@ -653,3 +653,65 @@ def test_two_records_on_one_hidden_value_count_once(rec, capsys, monkeypatch, te
     digits = value.replace("-", "")
     for piece in (value, digits, digits[-4:]):
         assert piece not in t.read_text() and piece not in out.out + out.err
+
+
+# A card under "Invoice #" (fields drops and counts it) and two totals, so marking the first one wrong leaves one.
+INV_CARD = f"""Example Supply Co
+Invoice
+Invoice #   {CARD}
+Invoice date 01/02/2030
+Total      $10.00
+Total      $12.00
+"""
+
+
+def _inv_card_with_model(rec, monkeypatch, replaces=None):
+    """fields --llm on INV_CARD, the local model (faked) handing back the card for invoice_number twice."""
+    from doc_intake import llm
+    monkeypatch.setattr(llm, "fill_fields", lambda pages, wanted, model, call=None: (
+        [(1, "invoice", None, "invoice_number", CARD)] * 2, "ok"))
+    argv = ["fields", "--task", "invoice", "inbox/inv.txt", "--llm", "--model", "m"]
+    assert run(argv + (["--replaces", replaces] if replaces else [])) == 0
+    (t,) = _tasks(rec)
+    return t
+
+
+def test_fields_llm_after_a_value_marked_wrong_counts_the_model_value_once(rec, monkeypatch, capsys):
+    """fields --replaces --llm on a document with a value marked wrong: the extractor (with the rejection) counts
+    the card once, and the model's two candidates on the same card add nothing."""
+    drop(rec, "inv.txt", INV_CARD)
+    assert run(["fields", "--task", "invoice", "inbox/inv.txt"]) == 0
+    (t,) = _tasks(rec)
+    assert _load(t)["dropped"] == {"card": 1}
+    assert _wrong([t.name, "--doc", "1", "--field", "total"]) == 0
+    capsys.readouterr()
+    _inv_card_with_model(rec, monkeypatch, replaces=t.name)
+    out = capsys.readouterr()
+    after = _load(t)
+    assert after["dropped"] == {"card": 1} and after["rejected"]
+    assert "invoice_number" not in _vals(after)
+    assert "1 dropped as sensitive (card 1)" in out.out
+    for piece in (CARD, CARD[-4:]):
+        assert piece not in t.read_text() and piece not in out.out + out.err
+
+
+def test_wrong_loses_a_model_count_merged_into_one_its_rerun_no_longer_reaches(rec, monkeypatch):
+    """Pins a known undercount (docs/followups.md): the model's card was merged into the extractor's key, so the
+    task counts card 1. Should wrong's re-run no longer reach that card (the extractor is faked to say so), wrong
+    takes the extractor's count out and has none for the model, which it never re-runs: the total drops to 0
+    though the model did reach the card. Fixing it needs the merged keys stored per document, which the task
+    file never holds."""
+    from doc_intake import fields as fx
+    drop(rec, "inv.txt", INV_CARD)
+    t = _inv_card_with_model(rec, monkeypatch)
+    assert _load(t)["dropped"] == {"card": 1}
+    real = fx.extract
+
+    def fake(prof, pages, src, keep_span=False, rejected=(), seen=None):
+        recs, dropped, plans = real(prof, pages, src, keep_span, rejected, seen)
+        return recs, ({k: n for k, n in dropped.items() if k != "card"} if rejected else dropped), plans
+
+    monkeypatch.setattr(fx, "extract", fake)
+    assert _wrong([t.name, "--doc", "1", "--field", "total"]) == 0
+    assert _load(t)["dropped"] == {}  # today's behaviour; card 1 would be right
+    assert CARD not in t.read_text()
