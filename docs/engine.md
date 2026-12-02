@@ -172,8 +172,9 @@ Read these before trusting it:
   out of that span as its own `[SSN]` span, covering the same characters; the pieces around it keep the span's kind
   and tag, and `counts` counts the span once. `find_spans` also re-scans as `redact` does (its spans replaced by
   their tags, up to three passes) and adds what those passes hide that it left showing, as their kind, so it covers
-  every digit `redact` hides: a span can stop inside a dash-joined run (`DL 12345` then two SSNs joined by a dash:
-  the license value takes the first and its dash), and the rest only matches once that span is a tag. Each kind
+  every letter and digit `redact` hides (past three passes neither hides more: a fourth dash-joined shape's serial
+  shows in both): a span can stop inside a dash-joined run (`DL 12345` then two SSNs joined by a dash: the license
+  value takes the first and its dash), and the rest only matches once that span is a tag. Each kind
   other than `ssn`, `itin` and numbers then counts at most what `redact` counts; `redact` can count more where its
   re-scans find a value again inside text already hidden (a second license). This makes `find_spans` cost about
   what `redact` costs. A dash-joined shape in an ID that is not read as an SSN (above) adds no `ssn` count, and

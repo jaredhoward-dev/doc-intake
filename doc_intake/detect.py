@@ -859,9 +859,10 @@ def _rescan_tag(kind):
 
 def _rescanned(text, spans, later):
     """spans (sorted, non-overlapping) plus, for each span redact's re-scans found (later: (kind, positions in text of
-    the characters it hid, ascending)), the stretches of digits it hid that spans left showing, as its kind: the
-    first counted, the rest _Piece with counted False, so it counts once as redact counts it. Nothing is clipped, so
-    every digit redact hides is covered. One sweep, with bisection: near-linear."""
+    the characters it hid, ascending)), each stretch it hid that spans left showing and that holds a letter or digit,
+    whole (an ID's letters as well as its digits), as its kind: the first counted, the rest _Piece with counted False,
+    so it counts once as redact counts it. Nothing is clipped, so every letter and digit redact hides is covered. One
+    sweep, with bisection: near-linear."""
     covered = _Spans((s, e) for s, e, _, _ in spans)
     added = []
     for kind, pos in later:
@@ -875,18 +876,18 @@ def _rescanned(text, spans, later):
         for a, z in runs:
             p = a
             for ts, te in covered.overlapping(a, z) + [(z, z)]:
-                m = _DIGITS.search(text, p, min(ts, z)) if p < ts else None
-                if m:
+                q = min(ts, z)
+                if p < q and _ALNUM.search(text, p, q):  # the whole stretch it hid, letters too, if it holds one
                     if first is None:
-                        first = (m.start(), m.end())
-                        added.append((m.start(), m.end(), kind, tag))
+                        first = (p, q)
+                        added.append((p, q, kind, tag))
                     else:
-                        added.append((m.start(), m.end(), kind, _Piece(tag, first, False)))
+                        added.append((p, q, kind, _Piece(tag, first, False)))
                 p = max(p, te)
     return sorted(spans + added) if added else spans
 
 
-_DIGITS = re.compile(r"\d(?:.*\d)?", re.S)  # first digit to last, across lines
+_ALNUM = re.compile(r"[^\W_]")  # a letter or digit
 
 
 def counts(spans):

@@ -1003,7 +1003,7 @@ def test_find_spans_covers_what_redacts_rescans_hide(text, want):
     spans = detect.find_spans(text)
     red, _, kept = detect._redact_map(text)
     kept = set(kept)
-    hidden = [k for k, ch in enumerate(text) if ch.isdigit() and k not in kept]
+    hidden = [k for k, ch in enumerate(text) if ch.isalnum() and k not in kept]
     assert all(any(s <= k < e for s, e, _, _ in spans) for k in hidden), (text, spans)
     assert all(a[1] <= b[0] for a, b in zip(spans, spans[1:])), spans
     assert not any(ch.isdigit() for _, _, _, tag in spans for ch in tag), spans
@@ -1021,3 +1021,31 @@ def test_find_spans_rescan_reaches_the_review_crop():
     words = [("DL", 0, 0, 10, 5), ("12345" + _A, 12, 0, 60, 5), ("-" + _B, 62, 0, 90, 5)]
     boxes = snapshots.redaction_boxes(text, words)
     assert (12, 0, 60, 5) in boxes and (62, 0, 90, 5) in boxes, boxes
+
+
+@pytest.mark.parametrize("text", [
+    "Passport " + _A + " D1234567-D1234567",
+    "DL " + _A + " D1234567 AB123456 ",
+    "Driver license 12345 D1234567 D1234567 ",
+])
+def test_find_spans_covers_the_letters_a_rescan_hides(text):
+    # a re-scan hides an ID with letters: find_spans covers its letters too, not only its digits, so no crop shows them
+    spans = detect.find_spans(text)
+    kept = set(detect._redact_map(text)[2])
+    hidden = [k for k, ch in enumerate(text) if ch.isalnum() and k not in kept]
+    assert any(text[k].isalpha() for k in hidden), text  # the case does reach letters
+    assert all(any(s <= k < e for s, e, _, _ in spans) for k in hidden), (text, spans)
+    assert all(a[1] <= b[0] for a, b in zip(spans, spans[1:])), spans
+
+
+def test_find_spans_on_a_chain_past_the_pass_cap():
+    # four links after a cut run: redact stops after three passes; find_spans covers whatever those passes hide, and
+    # what redact leaves showing past the cap, find_spans leaves too (it replays the same passes, no more)
+    text = "DL 12345" + _A + "-" + _B + "-" + _C + "-" + _ssn_like("912", "70", "1234")
+    spans = detect.find_spans(text)
+    red, _, kept = detect._redact_map(text)
+    kept = set(kept)
+    hidden = [k for k, ch in enumerate(text) if ch.isalnum() and k not in kept]
+    assert all(any(s <= k < e for s, e, _, _ in spans) for k in hidden), (text, spans, red)
+    c, rc = detect.counts(spans), detect.redact(text)[1]
+    assert all(c.get(k, 0) <= rc.get(k, 0) for k in c if k not in ("ssn", "itin", "long-number")), (c, rc)
