@@ -784,6 +784,9 @@ class _Piece(str):
         out.whole, out.counted, out.extra = whole, counted, extra
         return out
 
+    def __reduce__(self):  # copy.deepcopy and pickle keep the marker, so a copied span list still counts once
+        return (_Piece, (str(self), self.whole, self.counted, self.extra))
+
 
 def _split_absorbed(spans, glued):
     """spans (sorted, non-overlapping) with each glued SSN or ITIN that no span of its kind touches (a span of another

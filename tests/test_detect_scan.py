@@ -957,3 +957,14 @@ def test_redaction_boxes_still_match_a_word_holding_a_split_ssn():
     words = [("Acct", 0, 0, 10, 5), (value, 12, 0, 60, 5), (value, 0, 50, 48, 55)]
     boxes = snapshots.redaction_boxes(text, words)
     assert (12, 0, 60, 5) in boxes and (0, 50, 48, 55) in boxes, boxes
+
+
+def test_cut_span_pieces_survive_deepcopy_and_pickle():
+    # a span list holding pieces cut around a fused SSN counts the same after copy.deepcopy or a pickle round trip
+    import copy
+    import pickle
+    spans = detect.find_spans("Acct 12345" + SSN)
+    want = detect.counts(spans)
+    assert want == {"account": 1, "ssn": 1}
+    assert detect.counts(copy.deepcopy(spans)) == want
+    assert detect.counts(pickle.loads(pickle.dumps(spans))) == want
