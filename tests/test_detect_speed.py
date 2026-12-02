@@ -171,3 +171,30 @@ def test_many_labelled_invalid_first_chains_are_fast():
     spans, took = _timed(detect.find_spans, page)
     assert detect.counts(spans) == c
     assert took < 1.5 * took_r + 0.5, f"find_spans took {took:.1f}s against redact's {took_r:.1f}s"
+
+
+def test_many_unreached_chains_are_fast():
+    # 5k lines of a two-link chain nothing reaches into (about 200 kB): each is hidden by the chain rule, in the same
+    # one sweep, so the cost stays linear in the lines
+    n = 5000
+    a, b = "273" + "-81-" + "6495", "531" + "-72-" + "4086"  # made up, built at run time
+    page = "\n".join(f"Ref {a}-{b} Total $1.00 Invoice INV-{i}" for i in range(n))
+    (red, c), took_r = _timed(detect.redact, page)
+    assert c == {"ssn": 2 * n} and a not in red and b not in red
+    assert took_r < 2 * BOUND_S, f"redact took {took_r:.1f}s"
+    spans, took = _timed(detect.find_spans, page)
+    assert detect.counts(spans) == c
+    assert took < 1.5 * took_r + 0.5, f"find_spans took {took:.1f}s against redact's {took_r:.1f}s"
+
+
+def test_many_short_fused_runs_are_fast():
+    # 5k lines of an SSN fused onto a 5-digit item number (about 200 kB): each shape and its run are hidden
+    n = 5000
+    ssn = "273" + "-81-" + "6495"  # made up, built at run time
+    page = "\n".join(f"Item 12345{ssn} Price 12.50 Invoice INV-{i}" for i in range(n))
+    (red, c), took_r = _timed(detect.redact, page)
+    assert c == {"ssn": n, "long-number": n} and ssn not in red and "12345" not in red
+    assert took_r < 2 * BOUND_S, f"redact took {took_r:.1f}s"
+    spans, took = _timed(detect.find_spans, page)
+    assert detect.counts(spans) == c
+    assert took < 1.5 * took_r + 0.5, f"find_spans took {took:.1f}s against redact's {took_r:.1f}s"

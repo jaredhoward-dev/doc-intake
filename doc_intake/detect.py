@@ -617,13 +617,19 @@ class _Spans:
 _SSN_INSIDE = re.compile(r"(?<!\d)(\d{3})-(\d{2})-(\d{4})(?!\d)")
 # every ddd-dd-dddd shape, overlapping ones too (2030-01-05531-72-4086 holds 030-01-0553 and 531-72-4086)
 _SSN_ANY = re.compile(r"(?=(\d{3})-(\d{2})-(\d{4}))")
-_FUSED_MIN = 6  # digits a fused neighbour run needs on its own; short part numbers (12345273-81-6495) stay
 _FUSED_RUN = 19  # digits of the neighbour run hidden with a fused SSN, at most (the longest card)
 # an SSN or taxpayer-ID label a few characters before a fused shape (or before the run it is fused onto)
 _FUSED_LABEL = re.compile(r"(?i:\b(?:ssn|social\s+security(?:\s+(?:number|no\.?|#))?|soc\.?\s*sec\.?|itin|tin"
                           r"|tax(?:payer)?[\s-]*id(?:entification)?(?:\s+(?:number|no\.?|#))?))\W{0,6}$")
 # a year-month stub: 19xx or 20xx, then a month; 2030-01-1234567890 is a dated reference, not 030-01-1234
 _YEAR_MONTH = re.compile(r"(?:19|20)\d\d-(?:0[1-9]|1[0-2])")
+
+
+def _year_month_stub(text, s):
+    """Whether the ddd-dd-dddd shape at s, fused onto one digit before it, reads as a year-month stub (2030-01-, the
+    digit before it not part of a longer number): a dated reference, not an SSN."""
+    return bool(s > 0 and text[s - 1].isdigit() and _YEAR_MONTH.fullmatch(text, s - 1, s + 6)
+                and not (s > 1 and (text[s - 2].isdigit() or text[s - 2] in ".")))
 
 
 def _union(spans):
@@ -652,19 +658,18 @@ def _run_reach(text, k, step):
     return n, last
 
 
-def _fused_ssns(text, base):
-    """Sorted [(start, end, kind)] for valid ddd-dd-dddd shapes fused with no separator onto other
-    digits (a card or an account number, then the SSN: 1234567890273-81-6495, or 273-81-64951111111111): the shape as
-    its kind, and the digits of the run it is fused onto as long-number. Neither _SSN_DASHED nor _glued_ssns sees
-    these, and the round-5 spans cut through them, leaving SSN digits in the text or under a neighbour's last-four
-    tag. A shape counts when an SSN or taxpayer-ID label sits a few characters before it or its run (whatever the
-    run's length), when a run it is fused onto holds _FUSED_MIN digits, or when a round-5 span (base) already reaches
-    into it: hiding the rest then only adds to what was hidden. Without a label, a shape whose first digit and area
-    read as a year-month stub (2030-01-1234567890: a dated reference) is not one. Shapes can overlap
-    (2030-01-05531-72-4086); overlapping ones, and an unfused valid shape a fused one overlaps, become one span. The
-    neighbour run is hidden too (up to _FUSED_RUN digits), since where it ends and the SSN starts is read off the
-    dashes alone; find_spans adds only the digits the round-5 spans left showing."""
-    taken, ssns, runs, plain = None, [], [], []
+def _fused_ssns(text):
+    """Sorted [(start, end, kind)] for valid ddd-dd-dddd shapes fused with no separator onto other digits, however
+    few (a card or an account number, then the SSN: 1234567890273-81-6495, or 273-81-64951111111111, or a stray
+    digit or a short part number: 1273-81-6495, 273-81-649512): the shape as its kind, and the digits of the run it
+    is fused onto as long-number. Neither _SSN_DASHED nor _glued_ssns sees these, and the round-5 spans cut through
+    them, leaving SSN digits in the text or under a neighbour's last-four tag. Unless an SSN or taxpayer-ID label sits
+    a few characters before it or its run, a shape whose first digit and area read as a year-month stub
+    (2030-01-1234567890: a dated reference, _year_month_stub) is not one. Shapes can overlap (2030-01-05531-72-4086);
+    overlapping ones, and an unfused valid shape a fused one overlaps, become one span. The neighbour run is hidden
+    too (up to _FUSED_RUN digits), since where it ends and the SSN starts is read off the dashes alone; find_spans
+    adds only the digits the round-5 spans left showing."""
+    ssns, runs, plain = [], [], []
     for m in _SSN_ANY.finditer(text):
         s, e = m.start(), m.end(3)
         k = ssn_kind(*m.groups())
@@ -677,22 +682,13 @@ def _fused_ssns(text, base):
         lr = _run_reach(text, s - 1, -1) if left else (0, s)
         rr = _run_reach(text, e, 1) if right else (0, e - 1)
         head = lr[1] if left else s
-        labelled = bool(_FUSED_LABEL.search(text, max(0, head - 40), head))
-        stub = (left and _YEAR_MONTH.fullmatch(text, s - 1, s + 6)
-                and not (s > 1 and (text[s - 2].isdigit() or text[s - 2] in ".")))
-        if stub and not labelled:
+        if _year_month_stub(text, s) and not _FUSED_LABEL.search(text, max(0, head - 40), head):
             continue
-        strong = labelled or max(lr[0], rr[0]) >= _FUSED_MIN
-        if not strong:
-            if taken is None:
-                taken = _Spans((bs, be) for bs, be, _, _ in base)
-            strong = bool(taken.overlapping(s, e))
-        if strong:
-            ssns.append((s, e, k))
-            if left:
-                runs.append((lr[1], s))
-            if right:
-                runs.append((e, rr[1] + 1))
+        ssns.append((s, e, k))
+        if left:
+            runs.append((lr[1], s))
+        if right:
+            runs.append((e, rr[1] + 1))
     # the neighbour runs, merged, without any SSN shape (glued or fused) in them, trimmed to their digits
     if ssns and plain:  # a valid shape overlapping a fused one goes with it, or part of it would stay showing
         fused = _Spans((a, z) for a, z, _ in _union(ssns))
@@ -741,7 +737,7 @@ def _context(text):
     """(round-5 spans, glued SSNs, quiet, overlong) for text."""
     info = {}
     base = _base_find_spans(text, info)
-    glued = _union(_glued_extra(text, info["cards"]) + _fused_ssns(text, base))  # overlapping shapes: one span
+    glued = _union(_glued_extra(text, info["cards"]) + _fused_ssns(text))  # overlapping shapes: one span
     return base, glued, _Spans(info["quiet"]), _Spans(_overlong_cards(text, info["cards"]))
 
 
@@ -753,26 +749,28 @@ def find_spans(text):
     output hide that these left showing (_rescanned): a span can end inside a dash-joined run, and the rest of the run
     only matches once the span is a tag (12345 then 273-81-6495-531-72-4086 after a DL label: the license value takes
     the first shape and its dash, and the second shape, after a dash, is no SSN until that dash is gone). Last, each
-    shape of a dash-joined chain those spans reach into, hidden whole (_chained), as redact hides it: each pass
-    reaches one link further, so past its pass cap the rest of a longer chain would show."""
+    shape of a dash-joined chain that holds a valid one, hidden whole (_chained), as redact hides it: each of its
+    passes reaches one link further, so past its pass cap the rest of a longer chain would show."""
     ctx = _context(text)
     spans = _rescanned(text, _first_spans(text, ctx), _rescans(text, ctx[0]))
     return _chained(text, spans, ctx[1])
 
 
 _LINK = re.compile(r"(\d{3})-(\d{2})-(\d{4})(?!\d)")  # a ddd-dd-dddd shape, fused onto digits before it or not
+_LINK_END = re.compile(r"(\d{3})-(\d{2})-(\d{4})(?=\d)")  # a chain's last shape, fused onto digits after it
+_FUSED_DIGITS = 19  # digits fused onto a chain's end shape hidden with it, at most (the longest card)
 
 
-def _chain_links(text, hidden):
+def _chain_links(text):
     """Sorted [(start, end, kind)]: the links of each chain of two or more ddd-dd-dddd shapes joined by single dashes
-    (273-81-6495-531-72-4086, the first fused onto digits or not) that holds a valid one and where hidden(start, end)
-    holds for the chain's whole stretch, or whose start an SSN or taxpayer-ID label sits before (_chain_label: an
-    invalid first shape after the label gets no span, so nothing else reaches in): each valid shape as its kind, each
-    invalid one (000-12-3456) as long-number, so an invalid link neither ends the chain nor shows its digits (hidden as
-    a number, not counted). Where only the label reaches a chain whose first shape is fused onto digits (SSN 12345 then
-    000-12-3456-...), those digits are a long-number link too, as _fused_ssns hides a fused shape's run. One sweep:
-    each search starts past the last chain, each link is matched once, and the label is looked for in a bounded window
-    before each chain's start."""
+    (273-81-6495-531-72-4086; the first may be fused onto digits before it, the last onto digits after it) that holds
+    a valid one, whatever reaches into it: each valid shape as its kind, each invalid one (000-12-3456) as long-number,
+    so an invalid link neither ends the chain nor shows its digits (hidden as a number, not counted). A chain of
+    invalid shapes only is no SSN and gets nothing. Digits an invalid end shape is fused onto (12345 then
+    000-12-3456-...) are part of that long-number link, as _fused_ssns hides a valid shape's run; a valid one's are
+    _fused_ssns' own. A first shape that reads as a year-month stub (2030-01-1234-..., _year_month_stub) is no link.
+    Past a double dash or a space the shapes are a separate value, which follows the same rule on its own. One sweep:
+    each search starts past the last chain, and each link is matched once."""
     out, pos = [], 0
     while True:
         m = _LINK.search(text, pos)
@@ -780,49 +778,42 @@ def _chain_links(text, hidden):
             return out
         run = []
         while m:
-            run.append((m.start(), m.end(), ssn_kind(*m.groups()) or "long-number"))
+            run.append([m.start(), m.end(), ssn_kind(*m.groups()) or "long-number"])
             pos = m.end()
             m = _LINK.match(text, pos + 1) if text[pos:pos + 1] == "-" else None
+        if run and text[pos:pos + 1] == "-":  # a last shape fused onto digits after it
+            m = _LINK_END.match(text, pos + 1)
+            if m:
+                run.append([m.start(), m.end(), ssn_kind(*m.groups()) or "long-number"])
+                pos = m.end()
+        if run[0][0] > 0 and text[run[0][0] - 1].isdigit() and _year_month_stub(text, run[0][0]):
+            run.pop(0)
         if len(run) < 2 or all(k == "long-number" for _, _, k in run):
             continue
-        if hidden(run[0][0], run[-1][1]):
-            out.extend(run)
-            continue
-        head = _chain_label(text, run[0][0])
-        if head is not None:
-            if head < run[0][0]:
-                out.append((head, run[0][0], "long-number"))
-            out.extend(run)
-
-
-_CHAIN_GAP = 40  # spaces and tabs between a label and a chain, at most (a pdftotext -layout column gap), past the 6
-_FUSED_DIGITS = 19  # digits a chain's first shape may be fused onto, after its label, at most (the longest card)
-
-
-def _chain_label(text, s):
-    """The start of the digits the chain starting at s is fused onto (s when none), if an SSN or taxpayer-ID label
-    (_FUSED_LABEL) sits before them: up to _CHAIN_GAP spaces or tabs, then the label's own 6 other non-word
-    characters at most; else None. Bounded steps back from s: constant per chain."""
-    head = s
-    while head > 0 and s - head < _FUSED_DIGITS and text[head - 1].isdigit():
-        head -= 1
-    if head > 0 and text[head - 1].isdigit():
-        return None  # a longer run: a number of its own, which a span reaches if it is one
-    h = head
-    while h > 0 and head - h < _CHAIN_GAP and text[h - 1] in " \t":
-        h -= 1
-    return head if _FUSED_LABEL.search(text, max(0, h - 40), h) else None
+        first, last = run[0], run[-1]
+        if first[2] == "long-number":  # the digits the first shape is fused onto, unless they are a longer number
+            head = first[0]
+            while head > 0 and first[0] - head < _FUSED_DIGITS and text[head - 1].isdigit():
+                head -= 1
+            if not (head > 0 and text[head - 1].isdigit()):
+                first[0] = head
+        if last[2] == "long-number":  # and the digits the last is fused onto, the same way
+            tail = last[1]
+            while tail < len(text) and tail - last[1] < _FUSED_DIGITS and text[tail].isdigit():
+                tail += 1
+            if not (tail < len(text) and text[tail].isdigit()):
+                last[1] = tail
+            pos = max(pos, tail)
+        out.extend(tuple(r) for r in run)
 
 
 def _chained(text, spans, glued):
-    """spans (sorted, non-overlapping) plus each shape of a dash-joined chain they reach into (_chain_links) that no
-    glued shape holds, hidden whole as its kind, as redact hides it: a shape another kind's span hides is cut out of it
+    """spans (sorted, non-overlapping) plus each shape of a dash-joined chain (_chain_links) that no glued shape
+    holds, hidden whole as its kind, as redact hides it: a shape another kind's span hides is cut out of it
     (_split_absorbed), so it counts once, and each stretch of it spans left showing is added, counted once (the first,
     unless a span of its kind already holds part of it). One sweep, with bisection: near-linear."""
-    covered = _Spans((s, e) for s, e, _, _ in spans)
     glued_at = _Spans((s, e) for s, e, _ in glued)
-    links = [(s, e, k) for s, e, k in _chain_links(text, lambda s, e: bool(covered.overlapping(s, e)))
-             if not glued_at.overlapping(s, e)]
+    links = [(s, e, k) for s, e, k in _chain_links(text) if not glued_at.overlapping(s, e)]
     if not links:
         return spans
     spans = _split_absorbed(spans, links)
@@ -1039,15 +1030,11 @@ def _redact_map(text, max_passes=3):
             pos = e
         chars, orig, tid = nc + chars[pos:], no + orig[pos:], nt + tid[pos:]
         cur = "".join(chars)
-    # each shape of a dash-joined chain the passes or a glued shape reach into is hidden too, as a glued shape: each
-    # pass reaches one link further, so past the pass cap the rest of a longer chain would show (_chain_links)
+    # each shape of a dash-joined chain is hidden too, as a glued shape, whatever reaches into it (_chain_links): the
+    # passes reach one link further each, so past the pass cap the rest of a longer chain would show, and a chain
+    # nothing reaches into would show whole
     glued_at = _Spans((s, e) for s, e, _ in glued)
-    shown = bytearray(len(text))
-    for o in orig:
-        if o is not None:
-            shown[o] = 1
-    links = [(s, e, k) for s, e, k in _chain_links(text, lambda s, e: not all(shown[s:e]) or glued_at.overlapping(s, e))
-             if not glued_at.overlapping(s, e)]
+    links = [(s, e, k) for s, e, k in _chain_links(text) if not glued_at.overlapping(s, e)]
     if links:
         glued = sorted(glued + links)
     quiet_links = {(s, e) for s, e, k in links if k == "long-number"}  # hidden as part of a chain, not counted
