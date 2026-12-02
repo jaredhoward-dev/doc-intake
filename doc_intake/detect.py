@@ -766,11 +766,13 @@ _LINK = re.compile(r"(\d{3})-(\d{2})-(\d{4})(?!\d)")  # a ddd-dd-dddd shape, fus
 def _chain_links(text, hidden):
     """Sorted [(start, end, kind)]: the links of each chain of two or more ddd-dd-dddd shapes joined by single dashes
     (273-81-6495-531-72-4086, the first fused onto digits or not) that holds a valid one and where hidden(start, end)
-    holds for the chain's whole stretch, or whose start an SSN or taxpayer-ID label sits a few characters before
-    (_FUSED_LABEL, as for a fused shape: an invalid first shape after the label gets no span, so nothing else reaches
-    in): each valid shape as its kind, each invalid one (000-12-3456) as long-number, so an invalid link neither ends
-    the chain nor shows its digits (hidden as a number, not counted). One sweep: each search starts past the last
-    chain, each link is matched once, and the label is looked for in a bounded window before each chain's start."""
+    holds for the chain's whole stretch, or whose start an SSN or taxpayer-ID label sits before (_chain_label: an
+    invalid first shape after the label gets no span, so nothing else reaches in): each valid shape as its kind, each
+    invalid one (000-12-3456) as long-number, so an invalid link neither ends the chain nor shows its digits (hidden as
+    a number, not counted). Where only the label reaches a chain whose first shape is fused onto digits (SSN 12345 then
+    000-12-3456-...), those digits are a long-number link too, as _fused_ssns hides a fused shape's run. One sweep:
+    each search starts past the last chain, each link is matched once, and the label is looked for in a bounded window
+    before each chain's start."""
     out, pos = [], 0
     while True:
         m = _LINK.search(text, pos)
@@ -781,9 +783,35 @@ def _chain_links(text, hidden):
             run.append((m.start(), m.end(), ssn_kind(*m.groups()) or "long-number"))
             pos = m.end()
             m = _LINK.match(text, pos + 1) if text[pos:pos + 1] == "-" else None
-        if len(run) > 1 and any(k != "long-number" for _, _, k in run) and (
-                hidden(run[0][0], run[-1][1]) or _FUSED_LABEL.search(text, max(0, run[0][0] - 40), run[0][0])):
+        if len(run) < 2 or all(k == "long-number" for _, _, k in run):
+            continue
+        if hidden(run[0][0], run[-1][1]):
             out.extend(run)
+            continue
+        head = _chain_label(text, run[0][0])
+        if head is not None:
+            if head < run[0][0]:
+                out.append((head, run[0][0], "long-number"))
+            out.extend(run)
+
+
+_CHAIN_GAP = 40  # spaces and tabs between a label and a chain, at most (a pdftotext -layout column gap), past the 6
+_FUSED_DIGITS = 19  # digits a chain's first shape may be fused onto, after its label, at most (the longest card)
+
+
+def _chain_label(text, s):
+    """The start of the digits the chain starting at s is fused onto (s when none), if an SSN or taxpayer-ID label
+    (_FUSED_LABEL) sits before them: up to _CHAIN_GAP spaces or tabs, then the label's own 6 other non-word
+    characters at most; else None. Bounded steps back from s: constant per chain."""
+    head = s
+    while head > 0 and s - head < _FUSED_DIGITS and text[head - 1].isdigit():
+        head -= 1
+    if head > 0 and text[head - 1].isdigit():
+        return None  # a longer run: a number of its own, which a span reaches if it is one
+    h = head
+    while h > 0 and head - h < _CHAIN_GAP and text[h - 1] in " \t":
+        h -= 1
+    return head if _FUSED_LABEL.search(text, max(0, h - 40), h) else None
 
 
 def _chained(text, spans, glued):
