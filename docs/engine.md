@@ -167,8 +167,10 @@ Read these before trusting it:
   takes them. An account or card tag whose value holds or runs into a valid `ddd-dd-dddd` shape (fused or not)
   shows no digits. A glued or fused SSN or ITIN is counted once (`ssn`, `itin`) even when another span hides it
   whole (`Acct 12345` then the SSN gives `[ACCOUNT]` and counts `account 1, ssn 1`); in `find_spans` it is cut
-  out of that span as its own `[SSN]` span, covering the same characters. A dash-joined shape in an ID that is not
-  read as an SSN (above) adds no `ssn` count.
+  out of that span as its own `[SSN]` span, covering the same characters; the pieces around it keep the span's kind
+  and tag, and `counts` counts the span once, so every kind agrees with `redact` except where redact's re-scans
+  of its own output find more (as in round 5). A dash-joined shape in an ID that is not read as an SSN (above) adds
+  no `ssn` count.
   A card tag shows the last four digits only
   when they are unambiguous: when overlapping Luhn-valid stretches in one run end at different groups, or a
   19-digit card's first sixteen are a card too, the tag is a plain `[CARD]`, since the last four could belong to a
