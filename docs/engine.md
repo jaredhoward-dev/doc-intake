@@ -166,7 +166,7 @@ Read these before trusting it:
   at least what it hid (`tests/test_detect_differential.py` checks this against a frozen copy). In other
   dash-joined IDs, after an expiry (`12/29-`) or a date, after a double dash, a number under 10 digits or bare
   4-digit groups, an SSN-shaped group is left alone, and digits joined to an SSN by a dash stay unless another span
-  takes them. An account or card tag whose value holds or runs into a valid `ddd-dd-dddd` shape (fused or not)
+  or a re-scan (below) takes them. An account or card tag whose value holds or runs into a valid `ddd-dd-dddd` shape (fused or not)
   shows no digits. A glued or fused SSN or ITIN is counted once (`ssn`, `itin`) even when another span hides it
   whole (`Acct 12345` then the SSN gives `[ACCOUNT]` and counts `account 1, ssn 1`); in `find_spans` it is cut
   out of that span as its own `[SSN]` span, covering the same characters; the pieces around it keep the span's kind

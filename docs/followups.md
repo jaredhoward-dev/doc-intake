@@ -18,4 +18,7 @@ Known gaps, each with what was seen. Fake data only in any example.
     numbers stay readable. A stray footnote digit or an OCR digit beside a real SSN leaks this way.
   - A long head with a valid 3-2-4 tail (`Tracking 9400111899-12-3456`) is hidden as an SSN, so its
     field is dropped.
+  - Two SSNs joined by a dash after a label or an account (`SSN: 12345<ssn>-<ssn>`,
+    `Acct 12345<ssn>-<ssn>`) leave the second SSN, or its last six digits, showing in both `redact` and
+    `find_spans`. Hiding it widens what counts as an SSN, like the shapes in the SSN-shape decision.
   Widening the first rule or narrowing the second is the owner's decision, made together with the SSN-shape widening.
