@@ -118,6 +118,10 @@ def test_hides_at_least_what_round_five_hid():
     # seeds: IDs with letters a re-scan hides (the letters must be covered too), and a chain past the 3-pass cap
     texts += ["Passport " + s2 + " D1234567-D1234567", "DL " + s2 + " D1234567 AB123456 ",
               "Driver license 12345 D1234567 D1234567 ", "DL 12345" + s2 + "-" + s1 + "-" + s3 + "-" + ITIN]
+    # seeds: a chain whose first shape is invalid, after an SSN or tax-ID label (the label reaches it) and after others
+    bad = _ssn("000", "12", "3456")
+    for head in ("SSN: ", "ssn # ", "Social Security No. ", "TIN ", "Tax ID: ", "ITIN ", "Ref ", "Order # ", "Tel "):
+        texts += [head + bad + "-" + s2 + "-" + s1, head + bad + "-" + bad + "-" + s2 + " end"]
     texts += list(_corpus(3000))
     for text in texts:
         digits = [k for k, ch in enumerate(text) if ch.isdigit()]
@@ -307,7 +311,7 @@ def test_split_span_counts_match_redact():
 
 
 _HEADS = ["DL 12345", "SSN: ", "Acct # 98765", "Acct 12345678", "Tel ", "EIN ", "Card 4111 1111 1111 1111 ",
-          "Card 4111111111111111", "Driver license 12345", "Ref ", ""]
+          "Card 4111111111111111", "Driver license 12345", "Ref ", "", "Tax ID: ", "ITIN "]
 _SEPS = ["-", "-", "-", " ", "--", "-\n", "/"]
 
 

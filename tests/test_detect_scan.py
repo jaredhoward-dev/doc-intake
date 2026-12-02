@@ -1142,3 +1142,27 @@ def test_a_chain_nothing_reaches_stays():
     # the chain rule only extends what a span already reaches into: a bare dash-joined run, read as an ID, stays
     text = "Ref " + "-".join([_A, _B, _C]) + " end"
     assert detect.find_spans(text) == [] and detect.redact(text) == (text, {})
+
+
+_BAD = _ssn_like("000", "12", "3456")  # no SSN (area 000), but a link of a chain
+
+
+@pytest.mark.parametrize("label", ["SSN: ", "ssn # ", "Social Security No. ", "TIN ", "Tax ID: ", "ITIN "])
+@pytest.mark.parametrize("links,shapes", [([_BAD, _A, _B], [_A, _B]), ([_BAD, _BAD, _A], [_A])])
+def test_a_labelled_chain_with_an_invalid_first_shape_is_hidden(label, links, shapes):
+    # after an SSN or taxpayer-ID label, an invalid first shape gets no span, so nothing reached into the chain and it
+    # all showed; the label now counts as reaching it: each valid link hidden and counted once, invalid ones hidden as
+    # numbers and not counted, find_spans agreeing with redact and covering what it hides
+    text = label + "-".join(links) + " end"
+    _chain_hides_every_shape(text, shapes)
+    red, c = detect.redact(text)
+    assert "3456" not in red and red.startswith(label), red
+    assert "long-number" not in c and "number" not in c, c
+
+
+@pytest.mark.parametrize("label", ["Ref ", "Part no. ", "Order # ", "Invoice No. ", "Tel "])
+@pytest.mark.parametrize("links", [[_BAD, _A, _B], [_BAD, _BAD, _A]])
+def test_a_chain_after_another_label_stays(label, links):
+    # only an SSN or taxpayer-ID label reaches a chain: after any other label it is read as an ID and stays, as before
+    text = label + "-".join(links) + " end"
+    assert detect.find_spans(text) == [] and detect.redact(text) == (text, {})
