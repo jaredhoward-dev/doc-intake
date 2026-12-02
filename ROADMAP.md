@@ -25,7 +25,8 @@
   confirmed on real scans.
 - More detectors and profiles, each with fake fixtures. Done so far: card numbers in dotted groups;
   an SSN-shaped group glued to a card run or a plain 10+ digit number by a dash, or fused with no separator
-  onto a run of 6+ digits (any run after an SSN or tax-ID label); extraction refuses a figure cut out of a
+  onto a run of 6+ digits (any run after an SSN or tax-ID label), and counted as an SSN even when an account or
+  card span hides it whole; extraction refuses a figure cut out of a
   longer number; a `utility_bill` example profile and route, with a `usage` type for
   its meter reading.
 - Done: a `doctor` command that checks the config, tools, memory cap and model without reading a
