@@ -949,3 +949,27 @@ def test_a_year_after_a_month_and_a_usage_range():
     usage = _one("usage", ["reading"])
     assert _run(usage, "Reading 100-200 kWh\n") == ({}, {})
     assert _run(usage, "Reading 200 kWh\n") == ({"v": "200 kWh"}, {})
+
+
+def test_offer_returns_false_only_for_a_rejection():
+    """offer's contract (rules that take their first find test `is not False`): False only when the user marked the
+    value wrong, so the rule goes on to its next find; True for every other outcome, kept or refused."""
+    prof = _one("money", ["total"])
+    page = "Total:  $12.00\nTotal:  $15.00\nTotal:  $1,234.00\n"
+    first, second = page.index("$12.00"), page.index("$15.00")
+    rej = {"group": "g", "plan": None, "row": None, "field": "v", "page": 1, "label": "total",
+           "span": [first, first + 6]}
+    ex = fx.Extraction(prof, rejected=[rej], pages=[(1, page)])
+    assert ex.offer("g", None, None, "v", "money", "$12.00", 1, "total", "x", (first, first + 6)) is False
+    assert ex.records() == []
+    assert ex.offer("g", None, None, "v", "money", "$15.00", 1, "total", "x", (second, second + 6)) is True
+    assert [r["value"] for r in ex.records()] == ["$15.00"]
+    # refused for other reasons: never False, so a rule doesn't treat them as the user's rejection
+    assert ex.offer("g", None, None, "w", "money", "$1.00", 1, "sum", "x") is True  # outside the allowlist
+    assert ex.offer("g", None, None, "v", "money", "$1.00", 1, "sum", "x", rank=5) is True  # worse rank than held
+    third = page.index("$1,234.00")
+    assert ex.offer("g", None, None, "v", "money", "$1,234.00", 1, "total", "x", (third, third + 9),
+                    [(third, third + 9, "account", "")]) is True  # on a detector region: dropped and counted
+    assert ex.offer("g", None, None, "v", "money", "$1", 1, "total", "x", (third, third + 2)) is True  # slice of more
+    assert [r["value"] for r in ex.records()] == ["$15.00"]
+    assert ex.dropped == {"account": 1}

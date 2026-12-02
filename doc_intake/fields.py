@@ -689,9 +689,12 @@ class Extraction:
 
     def offer(self, group, plan, row, field, ftype, value, page, label, src, span=None, spans=(), rank=0, order=0):
         """Consider one candidate value; keep it when it beats the field's current one. Returns False only when the
-        user marked this value wrong (a rejection), so a rule that takes its first find goes on to the next."""
+        user marked this value wrong (a rejection), so a rule that takes its first find goes on to the next; True
+        otherwise, whether the value was kept or refused for any other reason (a field outside the allowlist, a
+        detector region, a slice of a longer number, a failed check, a sensitive value, a better candidate already
+        held). True means "this find is settled", not "kept": callers test `is not False`."""
         if (group, field) not in self.allowed:
-            return  # allowlist: never a field the profile doesn't name
+            return True  # allowlist: never a field the profile doesn't name
         text = dict(self.pages).get(page)
         if ftype == "usage" and span and text is not None:
             # a column's slice can cut a reading out of a longer number ("...901 kWh"): match again on the page, where
@@ -700,19 +703,19 @@ class Extraction:
             # type gets: the value matched the type where it was found, and the detectors below still run.
             m = _RX["usage"].match(text, span[0])
             if not m:
-                return
+                return True
             value, span = m.group(0), (m.start(), m.end())
         if span and any(span[0] < e and s < span[1] for s, e, _, _ in spans):
             s, e, k = next((s, e, k) for s, e, k, _ in spans if span[0] < e and s < span[1])
             if (page, s, e) not in self.dropped_at:  # several labels or rules can reach the same value
                 self.dropped_at.add((page, s, e))
                 self.dropped[k] = self.dropped.get(k, 0) + 1
-            return
+            return True
         if span and text is not None and ftype not in WHOLE and cut_from_longer(text, span[0], span[1], ftype):
-            return  # a column's slice cut this figure out of a longer number: never a value; the next candidate wins
+            return True  # a column's slice cut this figure out of a longer number: never a value; the next one wins
         value = normalize(ftype, value)
         if not value or (field in VALIDATORS and not VALIDATORS[field](value)):
-            return
+            return True
         if (group, field) in self.doc_dates and not plausible_document_date(value):
             rank += 200  # a far-future date only when no nearer one is found (the preview flags it)
         cand = {"group": group, "plan": plan, "row": row, "field": field, "page": page, "label": label,
@@ -722,14 +725,15 @@ class Extraction:
         kind = sensitive(value, label)
         if kind:
             self.dropped[kind] = self.dropped.get(kind, 0) + 1
-            return
+            return True
         key = (group, plan, row, field)
         cur = self.values.get(key)
         if cur and (cur["_rank"], cur["_order"]) <= (rank, order):
-            return
+            return True
         self.values[key] = {"group": group, "plan": plan, "row": row, "field": field, "value": value,
                             "file": src, "page": page, "label": label, "_rank": rank, "_order": order,
                             "_span": list(span) if span else None}
+        return True
 
     def records(self, keep_span=False):
         """Records without internals; keep_span adds "span", the value's character offsets in its page's text
