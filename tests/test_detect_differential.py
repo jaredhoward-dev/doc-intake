@@ -43,10 +43,18 @@ def _corpus(n, seed=20301121):
                 # long number, with or without a tail
                 ssn = rng.choice(SSNS + [ITIN])
                 run = rng.choice(["4111-1111-1111-1111", "4111 1111 1111 1111", "12345678901", "9999999999",
-                                  "4111-1111-1111-1112", "5555-5555-5555-4444", "1234567890", "4111111111111111"])
+                                  "4111-1111-1111-1112", "5555-5555-5555-4444", "1234567890", "4111111111111111",
+                                  "1234.5678.90", "11 1111 1111"])
                 glue = rng.choice(["-", "-", ""])
                 tail = rng.choice(["", "-12", "-30722", "--12", " -12", "-4111-1111", "/1234", "-12.50", "-01/02/1990"])
-                parts.append((run + glue + ssn if rng.random() < 0.6 else ssn + glue + run) + tail)
+                side = rng.random()
+                if side < 0.5:
+                    body = run + glue + ssn
+                elif side < 0.85:
+                    body = ssn + glue + run
+                else:  # glued or fused on both sides
+                    body = run + glue + ssn + glue + rng.choice(["1111111111", "11 1111 1111", "1234.5678.90"])
+                parts.append(body + tail)
             elif r < 0.85:
                 parts.append(rng.choice(PIECES))
             else:
@@ -171,20 +179,22 @@ def test_reported_shapes_hide_at_least_what_round_five_hid():
 
 
 FUSED_RUNS = ["4111-1111-1111-1111", "4111 1111 1111 1111", "4111111111111111", "5555-5555-5555-4444", "1234567890",
-              "12345678901", "3782-822463-10005"]
+              "12345678901", "3782-822463-10005", "1234.5678.90", "11 1111 1111", "1234567890123456789012345"]
 
 
 def test_fused_ssns_leave_no_digit_and_no_tag_digit():
-    # an SSN fused with no separator onto a card or a long number, before or after it, labelled or not, with a tail:
-    # no digit of the SSN shows after redact, none sits in a last-four tag, and find_spans covers every one of them
+    # an SSN fused with no separator onto a card or a long number (plain, dashed, dotted, spaced, longer than a card),
+    # before it, after it or between two, labelled or not, with a tail: no digit of the SSN shows after redact, none
+    # sits in a last-four tag, and find_spans covers every one of them
     rng = random.Random(27381)
     cases = 0
     for ssn in SSNS + [ITIN]:
         for run in FUSED_RUNS:
-            for before in (False, True):
+            for side in ("after", "before", "between"):
                 for label in ("", "Acct ", "Card ", "Ref ", "SSN: ", "Member ID "):
                     tail = rng.choice(["", "-end", " end", "-12", "/1234", "-4111-1111"])
-                    body = ssn + run if before else run + ssn
+                    other = rng.choice(["1111111111", "11 1111 1111", "1234.5678.90"])
+                    body = {"after": run + ssn, "before": ssn + run, "between": run + ssn + other}[side]
                     text = label + body + tail
                     at = text.index(ssn)
                     pos = set(range(at, at + len(ssn))) - {at + 3, at + 6}
@@ -198,9 +208,9 @@ def test_fused_ssns_leave_no_digit_and_no_tag_digit():
                             last4 = [k for k in range(s, e) if text[k].isdigit()][-4:]
                             assert not pos.intersection(last4), (text, tag)
                     for t in re.findall(r"last4:(\d{4})", red):  # in redact, only the run's own last four could show
-                        assert t == re.sub(r"\D", "", run)[-4:], ("redact tag", text, red)
+                        assert t in (re.sub(r"\D", "", run)[-4:], re.sub(r"\D", "", other)[-4:]), (text, red)
                     cases += 1
-    assert cases == 4 * len(FUSED_RUNS) * 2 * 6
+    assert cases == 4 * len(FUSED_RUNS) * 3 * 6
 
 
 def test_tag_free_digits_strips_last_four_tags():

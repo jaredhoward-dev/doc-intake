@@ -423,18 +423,33 @@ def test_ssn_shaped_group_beside_a_number_without_a_card(text, want_red, want_co
     ("{ssn}4111-1111-1111-1111 end", "[SSN][NUMBER] end", {"ssn": 1, "long-number": 1}),
     # a short run, but an account span already reaches into the SSN: all of it goes, under a digitless tag
     ("Acct 12345{ssn}", "Acct [ACCOUNT]", {"account": 1}),
-    # a short run with no span reaching in (a part number) is left as it is
+    # fused on both sides, onto dotted or spaced groups, onto a run longer than any card, an ITIN, after a date
+    ("1234567890{ssn}1111111111", "[NUMBER]-[SSN]-[NUMBER]", {"long-number": 2, "ssn": 1}),
+    ("1234.5678.90{ssn}", "[NUMBER][SSN]", {"long-number": 1, "ssn": 1}),
+    ("{ssn}11 1111 1111", "[SSN][NUMBER]", {"ssn": 1, "long-number": 1}),
+    ("1234567890123456789012345{ssn}", "[NUMBER]-[SSN]", {"long-number": 1, "ssn": 1}),
+    ("{itin}1111111111", "[ITIN]-[NUMBER]", {"itin": 1, "long-number": 1}),
+    ("Date 2030-01-05{ssn}", "Date [NUMBER][SSN]", {"long-number": 1, "ssn": 1}),
+    # an SSN or taxpayer-ID label just before: hidden whatever the run's length
+    ("SSN: 12345{ssn}", "SSN: [NUMBER][SSN]", {"long-number": 1, "ssn": 1}),
+    ("SSN {ssn}12345", "SSN [SSN][NUMBER]", {"ssn": 1, "long-number": 1}),
+    ("SSN 1{ssn}", "SSN [NUMBER][SSN]", {"long-number": 1, "ssn": 1}),
+    ("Tax ID: 12{ssn}", "Tax ID: [NUMBER][SSN]", {"long-number": 1, "ssn": 1}),
+    # without a label, a short run with no span reaching in (a part number) is left as it is: widening this is the
+    # owner's call (docs/engine.md, Limits)
     ("Item 12345{ssn} Price 12.50", "Item 12345{ssn} Price 12.50", {}),
+    ("Ref 12{ssn} x", "Ref 12{ssn} x", {}),
 ])
 def test_ssn_fused_onto_a_number(text, want_red, want_counts):
-    text = text.format(ssn=SSN)
+    itin = _ssn_like("9" + "12", "78", "1234")  # a made-up ITIN: 9xx area, group in 70-88
+    text, value = text.format(ssn=SSN, itin=itin), (itin if "{itin}" in text else SSN)
     red, c = detect.redact(text)
     assert red == want_red.format(ssn=SSN) and c == want_counts, red
     if want_counts:  # no digit of the SSN shows, and find_spans covers every one in a single pass
-        assert not any(p in red for p in SSN.split("-")), red
-        at = text.index(SSN)
+        assert not any(p in red for p in value.split("-")), red
+        at = text.index(value)
         spans = detect.find_spans(text)
-        assert all(any(s <= k < e for s, e, _, _ in spans) for k in range(at, at + len(SSN)) if text[k].isdigit())
+        assert all(any(s <= k < e for s, e, _, _ in spans) for k in range(at, at + len(value)) if text[k].isdigit())
         assert not any("last4" in tag for _, _, _, tag in spans)
 
 
@@ -444,6 +459,30 @@ def test_ssn_fused_onto_a_number(text, want_red, want_counts):
 ])
 def test_fused_ssn_check_leaves_receipt_lines_clean(line):
     assert detect.redact(line) == (line, {}) and detect.find_spans(line) == []
+
+
+@pytest.mark.parametrize("line,want", [
+    # a year-month stub then a long number is a dated reference: the long number is hidden as before, and no SSN is
+    # read out of 030-01-1234
+    ("INV-2030-01-1234567890", "INV-2030-01-[NUMBER]"),
+    ("Order 2030-01-1234567890 Total $5.00", "Order 2030-01-[NUMBER] Total $5.00"),
+])
+def test_fused_ssn_check_skips_a_year_month_stub(line, want):
+    assert detect.redact(line) == (want, {"long-number": 1})
+    assert detect.counts(detect.find_spans(line)) == {"long-number": 1}
+
+
+def test_fused_ssn_without_a_year_stays_hidden():
+    # 20301 is no year, so 20301-01-2345678901 reads as well as 20, a valid 301-01-2345 and 678901 as it does as a
+    # reference: ambiguous, so it is hidden
+    red, c = detect.redact("Ref 20301-01-2345678901 Total $5.00")
+    assert red == "Ref [NUMBER][SSN]-[NUMBER] Total $5.00" and c == {"long-number": 2, "ssn": 1}
+
+
+def test_valid_shape_overlapping_a_fused_one_is_hidden_with_it():
+    # 123-45-6789-01-2345 holds 123-45-6789 and, overlapping it, 789-01-2345 fused onto the 6 before it: one span
+    assert detect.redact("Ref 123-45-6789-01-2345 end") == ("Ref [SSN] end", {"ssn": 1})
+    assert detect.redact("Date 2030-01-05" + SSN) == ("Date [NUMBER][SSN]", {"long-number": 1, "ssn": 1})
 
 
 @pytest.mark.parametrize("text,want_red,want_counts", [

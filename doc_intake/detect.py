@@ -615,9 +615,28 @@ class _Spans:
 
 
 _SSN_INSIDE = re.compile(r"(?<!\d)(\d{3})-(\d{2})-(\d{4})(?!\d)")
-_SSN_ANY = re.compile(r"(\d{3})-(\d{2})-(\d{4})")  # no edges: two such shapes can't overlap, so finditer sees all
+# every ddd-dd-dddd shape, overlapping ones too (2030-01-05531-72-4086 holds 030-01-0553 and 531-72-4086)
+_SSN_ANY = re.compile(r"(?=(\d{3})-(\d{2})-(\d{4}))")
 _FUSED_MIN = 6  # digits a fused neighbour run needs on its own; short part numbers (12345273-81-6495) stay
 _FUSED_RUN = 19  # digits of the neighbour run hidden with a fused SSN, at most (the longest card)
+# an SSN or taxpayer-ID label a few characters before a fused shape (or before the run it is fused onto)
+_FUSED_LABEL = re.compile(r"(?i:\b(?:ssn|social\s+security(?:\s+(?:number|no\.?|#))?|soc\.?\s*sec\.?|itin|tin"
+                          r"|tax(?:payer)?[\s-]*id(?:entification)?(?:\s+(?:number|no\.?|#))?))\W{0,6}$")
+# a year-month stub: 19xx or 20xx, then a month; 2030-01-1234567890 is a dated reference, not 030-01-1234
+_YEAR_MONTH = re.compile(r"(?:19|20)\d\d-(?:0[1-9]|1[0-2])")
+
+
+def _union(spans):
+    """Sorted [(start, end, kind)] with overlapping spans merged into one, of the higher-priority kind."""
+    rank = {k: i for i, k in enumerate(PRIORITY)}
+    out = []
+    for s, e, k in sorted(spans):
+        if out and s < out[-1][1]:
+            ps, pe, pk = out[-1]
+            out[-1] = (ps, max(pe, e), pk if rank[pk] <= rank[k] else k)
+        else:
+            out.append((s, e, k))
+    return out
 
 
 def _run_reach(text, k, step):
@@ -634,25 +653,36 @@ def _run_reach(text, k, step):
 
 
 def _fused_ssns(text, base):
-    """Sorted, non-overlapping [(start, end, kind)] for valid ddd-dd-dddd shapes fused with no separator onto other
+    """Sorted [(start, end, kind)] for valid ddd-dd-dddd shapes fused with no separator onto other
     digits (a card or an account number, then the SSN: 1234567890273-81-6495, or 273-81-64951111111111): the shape as
     its kind, and the digits of the run it is fused onto as long-number. Neither _SSN_DASHED nor _glued_ssns sees
     these, and the round-5 spans cut through them, leaving SSN digits in the text or under a neighbour's last-four
-    tag. A shape counts when a run it is fused onto holds _FUSED_MIN digits, or a round-5 span (base) already reaches
-    into it: hiding the rest then only adds to what was hidden. The neighbour run is hidden too (up to _FUSED_RUN
-    digits), since where it ends and the SSN starts is read off the dashes alone; find_spans adds only the digits the
-    round-5 spans left showing."""
-    taken, ssns, runs = None, [], []
+    tag. A shape counts when an SSN or taxpayer-ID label sits a few characters before it or its run (whatever the
+    run's length), when a run it is fused onto holds _FUSED_MIN digits, or when a round-5 span (base) already reaches
+    into it: hiding the rest then only adds to what was hidden. Without a label, a shape whose first digit and area
+    read as a year-month stub (2030-01-1234567890: a dated reference) is not one. Shapes can overlap
+    (2030-01-05531-72-4086); overlapping ones, and an unfused valid shape a fused one overlaps, become one span. The
+    neighbour run is hidden too (up to _FUSED_RUN digits), since where it ends and the SSN starts is read off the
+    dashes alone; find_spans adds only the digits the round-5 spans left showing."""
+    taken, ssns, runs, plain = None, [], [], []
     for m in _SSN_ANY.finditer(text):
-        s, e = m.span()
+        s, e = m.start(), m.end(3)
         k = ssn_kind(*m.groups())
         left = s > 0 and text[s - 1].isdigit()
         right = e < len(text) and text[e].isdigit()
+        if k and not (left or right):
+            plain.append((s, e, k))  # not fused; kept in case a fused shape overlaps it (123-45-6789-01-2345)
         if not k or not (left or right):
             continue
         lr = _run_reach(text, s - 1, -1) if left else (0, s)
         rr = _run_reach(text, e, 1) if right else (0, e - 1)
-        strong = max(lr[0], rr[0]) >= _FUSED_MIN
+        head = lr[1] if left else s
+        labelled = bool(_FUSED_LABEL.search(text, max(0, head - 40), head))
+        stub = (left and _YEAR_MONTH.fullmatch(text, s - 1, s + 6)
+                and not (s > 1 and (text[s - 2].isdigit() or text[s - 2] in ".")))
+        if stub and not labelled:
+            continue
+        strong = labelled or max(lr[0], rr[0]) >= _FUSED_MIN
         if not strong:
             if taken is None:
                 taken = _Spans((bs, be) for bs, be, _, _ in base)
@@ -664,8 +694,12 @@ def _fused_ssns(text, base):
             if right:
                 runs.append((e, rr[1] + 1))
     # the neighbour runs, merged, without any SSN shape (glued or fused) in them, trimmed to their digits
-    cut = _Spans([(s, e) for s, e, _ in ssns] + [(m.start(), m.end()) for m in _SSN_INSIDE.finditer(text)
-                                                  if ssn_kind(*m.groups())])
+    if ssns and plain:  # a valid shape overlapping a fused one goes with it, or part of it would stay showing
+        fused = _Spans((a, z) for a, z, _ in _union(ssns))
+        ssns += [p for p in plain if fused.overlapping(p[0], p[1])]
+    ssns = _union(ssns)
+    cut = _Spans((s, e) for s, e, _ in _union(ssns + [(m.start(), m.end(), "ssn") for m in _SSN_INSIDE.finditer(text)
+                                                      if ssn_kind(*m.groups())]))
     merged = []
     for a, z in sorted(runs):
         if merged and a <= merged[-1][1]:
@@ -707,7 +741,7 @@ def _context(text):
     """(round-5 spans, glued SSNs, quiet, overlong) for text."""
     info = {}
     base = _base_find_spans(text, info)
-    glued = sorted(_glued_extra(text, info["cards"]) + _fused_ssns(text, base))
+    glued = _union(_glued_extra(text, info["cards"]) + _fused_ssns(text, base))  # overlapping shapes: one span
     return base, glued, _Spans(info["quiet"]), _Spans(_overlong_cards(text, info["cards"]))
 
 
