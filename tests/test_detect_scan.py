@@ -437,10 +437,13 @@ def test_ssn_shaped_group_beside_a_number_without_a_card(text, want_red, want_co
     ("SSN {ssn}12345", "SSN [SSN][NUMBER]", {"ssn": 1, "long-number": 1}),
     ("SSN 1{ssn}", "SSN [NUMBER][SSN]", {"long-number": 1, "ssn": 1}),
     ("Tax ID: 12{ssn}", "Tax ID: [NUMBER][SSN]", {"long-number": 1, "ssn": 1}),
-    # without a label, a short run with no span reaching in (a part number) is left as it is: widening this is the
-    # owner's call (docs/engine.md, Limits)
-    ("Item 12345{ssn} Price 12.50", "Item 12345{ssn} Price 12.50", {}),
-    ("Ref 12{ssn} x", "Ref 12{ssn} x", {}),
+    # without a label, a short run with nothing reaching in (a stray digit, a short part number) is hidden too: the
+    # shape as the SSN and the run as a number (docs/engine.md, Limits)
+    ("Item 12345{ssn} Price 12.50", "Item [NUMBER][SSN] Price 12.50", {"long-number": 1, "ssn": 1}),
+    ("Ref 12{ssn} x", "Ref [NUMBER][SSN] x", {"long-number": 1, "ssn": 1}),
+    ("1{ssn}", "[NUMBER][SSN]", {"long-number": 1, "ssn": 1}),
+    ("{ssn}12", "[SSN][NUMBER]", {"ssn": 1, "long-number": 1}),
+    ("Note {itin}3 x", "Note [ITIN][NUMBER] x", {"itin": 1, "long-number": 1}),
 ])
 def test_ssn_fused_onto_a_number(text, want_red, want_counts):
     itin = _ssn_like("9" + "12", "78", "1234")  # a made-up ITIN: 9xx area, group in 70-88
@@ -988,6 +991,7 @@ def test_fused_ssn_in_a_held_span_keeps_the_held_kind(text, cut):
 
 
 _A, _B, _C = _ssn_like("273", "81", "6495"), _ssn_like("531", "72", "4086"), _ssn_like("219", "09", "9999")
+_BAD = _ssn_like("000", "12", "3456")  # no SSN (area 000), but a link of a chain
 
 
 @pytest.mark.parametrize("text,want", [
@@ -1105,29 +1109,38 @@ def test_an_invalid_shape_mid_chain_does_not_end_it(head):
     assert "3456" not in red, red
 
 
-@pytest.mark.parametrize("text,showing", [
-    ("Acct # 98765" + _A + "-" + _B + "--" + _C, _C),
-    ("Acct # 98765" + _A + "-" + _B + " " + _C + "-" + _A, _C + "-" + _A),
+@pytest.mark.parametrize("text,shapes", [
+    ("Acct # 98765" + _A + "-" + _B + " " + _C + "-" + _A, [_A, _B, _C, _A]),
+    ("Ref " + _A + "-" + _B + "--" + _C + "-" + _A + " end", [_A, _B, _C, _A]),
+    ("Ref " + _A + "-" + _B + " " + _C + "-" + _BAD + " end", [_A, _B, _C]),
 ])
-def test_a_break_in_a_chain_starts_a_separate_value(text, showing):
-    # a Limit, pinned (docs/engine.md): a chain is joined by single dashes only; past a double dash or a space the
-    # shapes are a separate value, and a dash-joined run of them nothing reaches into stays, as a bare run does. A
-    # single shape after a space is still an SSN of its own (base scan), so only a run or a double dash shows
-    red, _ = detect.redact(text)
-    assert red.endswith(showing), red
-    assert _B not in red and _A not in red[:-len(showing)], red
+def test_each_part_of_a_broken_chain_is_hidden_on_its_own(text, shapes):
+    # a chain is joined by single dashes only: past a double dash or a space the shapes are a separate value, and a
+    # dash-joined run of them is a chain of its own, hidden whole like the first
+    _chain_hides_every_shape(text, shapes)
 
 
-def test_a_single_shape_after_a_span_is_no_chain():
-    # one shape is no chain: the chain rule adds nothing where a span reaches a lone shape
-    for text in ("Acct # 98765" + _A + " end", "DL 12345" + _A + " end", "SSN: " + _A + " end"):
-        assert detect._chain_links(text, lambda s, e: True) == [], text
+def test_a_lone_shape_after_a_double_dash_shows():
+    # a Limit, pinned (docs/engine.md): one shape is no chain, and after a double dash it is no SSN on its own either
+    # (as Ref 2030--<ssn> stays): the chain before the break is hidden, the lone shape after it shows
+    red, c = detect.redact("Acct # 98765" + _A + "-" + _B + "--" + _C)
+    assert red.endswith("--" + _C) and _A not in red and _B not in red, red
+    assert c["ssn"] == 2, c
 
 
-def test_ordinary_text_has_no_chain():
-    # a part number of dash-joined shapes beside ordinary invoice text: nothing reaches into it, nothing is hidden
+def test_a_single_shape_is_no_chain():
+    # one shape is no chain: the chain rule adds nothing for a lone shape, reached by a span or not
+    for text in ("Acct # 98765" + _A + " end", "DL 12345" + _A + " end", "SSN: " + _A + " end", "Ref " + _A + " end"):
+        assert detect._chain_links(text) == [], text
+
+
+def test_a_part_number_chain_beside_invoice_text_is_hidden():
+    # a part number of dash-joined shapes beside ordinary invoice text: hidden as SSNs (the owner's call: an SSN
+    # missed can't be undone), the invoice text around it left as it was
+    _chain_hides_every_shape("Part no. " + _A + "-" + _B + "-" + _C + " end", [_A, _B, _C])
     text = "Part no. " + _A + "-" + _B + "-" + _C + " Total $1,234.56 Invoice INV-2030-0042"
-    assert detect.find_spans(text) == [] and detect.redact(text) == (text, {})
+    assert detect.counts(detect.find_spans(text)) == {"ssn": 3}
+    assert detect.redact(text) == ("Part no. [SSN]-[SSN]-[SSN] Total $1,234.56 Invoice INV-2030-0042", {"ssn": 3})
 
 
 @pytest.mark.parametrize("head", ["Acct 12345678", "Account number 1234567890", "Card 4111 1111 1111 1111-"])
@@ -1138,21 +1151,47 @@ def test_a_span_that_absorbs_a_link_counts_once_per_shape(head):
     shapes = [_A, _B, _C, itin]
     _chain_hides_every_shape(head + "-".join(shapes) + " end", shapes)
 
-def test_a_chain_nothing_reaches_stays():
-    # the chain rule only extends what a span already reaches into: a bare dash-joined run, read as an ID, stays
+def test_a_chain_nothing_reaches_is_hidden():
+    # a bare dash-joined run nothing reaches into is hidden as a lone shape is: Ref <ssn> was hidden while
+    # Ref <ssn>-<ssn> showed whole
     text = "Ref " + "-".join([_A, _B, _C]) + " end"
+    _chain_hides_every_shape(text, [_A, _B, _C])
+    assert detect.redact(text) == ("Ref [SSN]-[SSN]-[SSN] end", {"ssn": 3})
+
+
+@pytest.mark.parametrize("links", [[_BAD, _BAD], [_BAD, _ssn_like("666", "12", "3456"), _BAD]])
+def test_a_chain_of_invalid_shapes_only_stays(links):
+    # no link is an SSN or ITIN: nothing to hide, the run stays as an ID
+    text = "Ref " + "-".join(links) + " end"
     assert detect.find_spans(text) == [] and detect.redact(text) == (text, {})
 
 
-_BAD = _ssn_like("000", "12", "3456")  # no SSN (area 000), but a link of a chain
+@pytest.mark.parametrize("text,shapes,want", [
+    # the last shape fused onto digits after it: a valid one is a fused SSN, an invalid one a number with its digits
+    ("Ref " + _A + "-" + _B + "1234 end", [_A, _B], "Ref [SSN]-[SSN][NUMBER] end"),
+    ("Ref " + _A + "-" + _BAD + "12 end", [_A], "Ref [SSN]-[NUMBER] end"),
+    # the first shape fused onto digits before it, an invalid one: its digits go with it as one number
+    ("Ref 12345" + _BAD + "-" + _A + " end", [_A], "Ref [NUMBER]-[SSN] end"),
+])
+def test_a_chain_with_fused_ends_is_hidden(text, shapes, want):
+    _chain_hides_every_shape(text, shapes)
+    assert detect.redact(text)[0] == want
+
+
+def test_a_year_month_stub_is_no_link():
+    # 2030-01-1234 reads as a dated reference, not 030-01-1234: no chain, and the shape glued after it by a dash is
+    # left as the other dash-joined IDs are (docs/engine.md, Limits)
+    text = "Ref 2030-01-1234-" + _A + " end"
+    assert detect._chain_links(text) == [] and detect.redact(text) == (text, {})
+
 
 
 @pytest.mark.parametrize("label", ["SSN: ", "ssn # ", "Social Security No. ", "TIN ", "Tax ID: ", "ITIN "])
 @pytest.mark.parametrize("links,shapes", [([_BAD, _A, _B], [_A, _B]), ([_BAD, _BAD, _A], [_A])])
 def test_a_labelled_chain_with_an_invalid_first_shape_is_hidden(label, links, shapes):
-    # after an SSN or taxpayer-ID label, an invalid first shape gets no span, so nothing reached into the chain and it
-    # all showed; the label now counts as reaching it: each valid link hidden and counted once, invalid ones hidden as
-    # numbers and not counted, find_spans agreeing with redact and covering what it hides
+    # after an SSN or taxpayer-ID label, an invalid first shape gets no span of its own: the chain is hidden all the
+    # same, each valid link counted once, invalid ones hidden as numbers and not counted, find_spans agreeing with
+    # redact and covering what it hides
     text = label + "-".join(links) + " end"
     _chain_hides_every_shape(text, shapes)
     red, c = detect.redact(text)
@@ -1161,40 +1200,36 @@ def test_a_labelled_chain_with_an_invalid_first_shape_is_hidden(label, links, sh
 
 
 @pytest.mark.parametrize("label", ["Ref ", "Part no. ", "Order # ", "Invoice No. ", "Tel "])
-@pytest.mark.parametrize("links", [[_BAD, _A, _B], [_BAD, _BAD, _A]])
-def test_a_chain_after_another_label_stays(label, links):
-    # only an SSN or taxpayer-ID label reaches a chain: after any other label it is read as an ID and stays, as before
+@pytest.mark.parametrize("links,shapes", [([_BAD, _A, _B], [_A, _B]), ([_BAD, _BAD, _A], [_A])])
+def test_a_chain_after_another_label_is_hidden(label, links, shapes):
+    # any label, or none: a chain holding a valid shape is hidden, its invalid links as numbers, not counted
     text = label + "-".join(links) + " end"
-    assert detect.find_spans(text) == [] and detect.redact(text) == (text, {})
+    _chain_hides_every_shape(text, shapes)
+    red, c = detect.redact(text)
+    assert "3456" not in red and red.startswith(label) and c == {"ssn": len(shapes)}, (red, c)
 
 
-@pytest.mark.parametrize("gap", [" " * 8, " " * 30, "\t", ": \t  ", " " * 46])
-def test_a_column_gap_after_the_label_still_reaches_the_chain(gap):
-    # pdftotext -layout puts a wide column gap between a label and its value: up to 40 spaces or tabs, plus the label's
-    # own 6 other non-word characters, still reach the chain (46 spaces is the limit)
+@pytest.mark.parametrize("gap", [" " * 8, " " * 30, "\t", ": \t  ", " " * 46, " " * 47, " " * 200])
+def test_a_chain_after_any_column_gap_is_hidden(gap):
+    # pdftotext -layout puts a wide column gap between a label and its value; a chain needs no label, so no gap, however
+    # wide (47 spaces and more once showed it), keeps it showing
     _chain_hides_every_shape("SSN" + gap + "-".join([_BAD, _A, _B]) + " end", [_A, _B])
-
-
-def test_a_gap_past_the_limit_stays():
-    # a Limit, pinned (docs/engine.md): 47 spaces is past 40 plus 6, and the chain reads as an unlabelled ID
-    text = "SSN" + " " * 47 + "-".join([_BAD, _A]) + " end"
-    assert detect.find_spans(text) == [] and detect.redact(text) == (text, {})
-
 
 @pytest.mark.parametrize("label", ["SSN 12345", "Tax ID: 98765", "SSN:  12"])
 def test_a_label_before_digits_fused_onto_an_invalid_first_shape(label):
-    # the label reaches a chain whose first shape is fused onto a short run (SSN 12345 then 000-12-3456-...): the run
-    # is hidden as a number with the invalid link, neither counted, and every valid link is hidden and counted once
+    # a chain whose first shape is invalid and fused onto a short run (SSN 12345 then 000-12-3456-...): the run is
+    # hidden as one number with the invalid link, not counted, and every valid link is hidden and counted once
     text = label + "-".join([_BAD, _A, _B]) + " end"
     _chain_hides_every_shape(text, [_A, _B])
-    assert detect.redact(text) == (label.rstrip("0123456789") + "[NUMBER][NUMBER]-[SSN]-[SSN] end", {"ssn": 2})
+    assert detect.redact(text) == (label.rstrip("0123456789") + "[NUMBER]-[SSN]-[SSN] end", {"ssn": 2})
 
 
 @pytest.mark.parametrize("head", ["CONTINUED ", "Martin ", "RETINA ", "Ref 12345"])
-def test_a_word_holding_tin_is_no_label(head):
-    # TIN only as a whole word: CONTINUED, Martin and RETINA hold it inside, and a run after another label stays
+def test_a_chain_after_a_word_holding_tin_is_hidden(head):
+    # CONTINUED, Martin and RETINA hold TIN inside and are no label, but a chain needs none now: hidden all the same
     text = head + "-".join([_BAD, _A]) + " end"
-    assert detect.find_spans(text) == [] and detect.redact(text) == (text, {})
+    _chain_hides_every_shape(text, [_A])
+    assert detect.redact(text) == (head.rstrip("0123456789") + "[NUMBER]-[SSN] end", {"ssn": 1})
 
 
 @pytest.mark.parametrize("label", ["Tax ID\n", "SSN\n\n", "SSN:\n" + " " * 12])

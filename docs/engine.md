@@ -156,42 +156,37 @@ Read these before trusting it:
   them), so IDs like `5100 0042 0017 0003 0001` or `4111-1111-1111-1112-0001` lose their first sixteen digits,
   while `2030-0042-0017-0003-0001` stays clean. An SSN-shaped `ddd-dd-dddd` group glued by a dash to a run that
   holds a card, such a number or a plain number of 10+ digits is hidden as an SSN. A valid `ddd-dd-dddd` shape
-  fused with no separator onto other digits (`1234567890` then the SSN, or the SSN then `1111111111`) is hidden as
-  an SSN when an SSN, social security, TIN or tax ID label sits a few characters before it (any run length), when
-  the run it is fused onto holds 6+ digits, or when another span already reaches into it; that run (up to 19
-  digits) is hidden as a number. Without a label, a shorter run with nothing reaching in (`Item 12345` or `Ref 12`
-  then the SSN, a part number) is left alone, SSN digits included: widening that is the owner's call. A year-month
-  stub (`2030-01-1234567890`) is a dated reference, not an SSN. These additions sit on top of
-  the round-5 detector, kept whole: every span it made, and every re-scan of redact, stays, so the detector hides
-  at least what it hid (`tests/test_detect_differential.py` checks this against a frozen copy). In other
-  dash-joined IDs, after an expiry (`12/29-`) or a date, after a double dash, a number under 10 digits or bare
-  4-digit groups, an SSN-shaped group is left alone, and digits joined to an SSN by a dash stay unless another span
-  or a re-scan (below) takes them. An account or card tag whose value holds or runs into a valid `ddd-dd-dddd` shape (fused or not)
-  shows no digits. A glued or fused SSN or ITIN is counted once (`ssn`, `itin`) even when another span hides it
-  whole (`Acct 12345` then the SSN gives `[ACCOUNT]` and counts `account 1, ssn 1`); in `find_spans` it is cut
-  out of that span as its own `[SSN]` span, covering the same characters; the pieces around it keep the span's kind
-  and tag, and `counts` counts the span once. `find_spans` also re-scans as `redact` does (its spans replaced by
-  their tags, up to three passes) and adds what those passes hide that it left showing, as their kind, so it covers
-  every letter and digit `redact` hides: a span can stop inside a dash-joined run (`DL 12345` then two SSNs joined
-  by a dash: the license value takes the first and its dash), and the rest only matches once that span is a tag.
-  Each pass reaches one link further, so both then hide every valid `ddd-dd-dddd` shape of a chain of two or more
-  shapes joined by single dashes that a span or a glued shape reaches into, whole, at any length, in one sweep (not
-  more passes, which would cost one pass per link); each shape counts once (`ssn`, `itin`). An invalid shape in the
-  chain (`000-12-3456`) does not end it: its digits are hidden as a number and not counted. A chain that starts a
-  few characters after an SSN, social security, ITIN, TIN or tax ID label (the fused-shape label) counts as reached,
-  so one whose first shape is invalid (which gets no span of its own) is hidden too. For a chain the gap may also hold
-  a column gap (`pdftotext -layout`): up to 40 spaces or tabs, plus the label's own 6 other non-word characters
-  (a newline after the label counts, on purpose); past that the chain reads as an unlabelled ID. Short digits (up to
-  19) the chain's first shape is fused onto after such a label (`SSN 12345` then the chain) are hidden with it as a
-  number, not counted. The label is a whole word: `CONTINUED`, `Martin` or `RETINA` is none. A chain nothing reaches
-  into stays, as other dash-joined IDs do (below), and so does one after any other label (`Ref`, `Order #`,
-  `Tel`). A chain ends at anything but a single dash: past a space or a double dash the shapes are a separate value: one shape after a space is still an SSN, but one after a double dash,
-  or a dash-joined run of them after either that nothing reaches into, shows. Each kind
-  other than `ssn`, `itin` and numbers then counts at most what `redact` counts; `redact` can count more where its
-  re-scans find a value again inside text already hidden (a second license). This makes `find_spans` cost about
-  what `redact` costs. A dash-joined shape in an ID that is not read as an SSN (above) adds no `ssn` count, and
-  digits neither scan hides stay showing in both (`SSN: 12345-` then two dash-joined SSNs, read as one ID; widening
-  that is a detector change of its own).
+  fused with no separator onto other digits, however few (`1234567890` then the SSN, the SSN then `1111111111`, or
+  a stray digit or short part number: `1` or `Item 12345` then the SSN, the SSN then `12`), is hidden as an SSN,
+  and the run it is fused onto (up to 19 digits) as a number. So an ID in 4-2-4 to 8-2-4 form (`SKU 12345-67-8901`)
+  or 3-2-5 and longer is hidden and its field dropped. A year-month stub (`2030-01-1234567890`) is a dated
+  reference, not an SSN, unless an SSN, social security, TIN or tax ID label sits a few characters before it. These
+  additions sit on top of the round-5 detector, kept whole: every span it made, and every re-scan of redact, stays,
+  so the detector hides at least what it hid (`tests/test_detect_differential.py` checks this against a frozen
+  copy). In other dash-joined IDs, after an expiry (`12/29-`) or a date, after a double dash, a number under 10
+  digits or bare 4-digit groups, a lone SSN-shaped group is left alone, and digits joined to an SSN by a dash stay
+  unless another span or a re-scan (below) takes them. An account or card tag whose value holds or runs into a valid
+  `ddd-dd-dddd` shape (fused or not) shows no digits. A glued or fused SSN or ITIN is counted once (`ssn`, `itin`)
+  even when another span hides it whole (`Acct 12345` then the SSN gives `[ACCOUNT]` and counts `account 1, ssn
+  1`); in `find_spans` it is cut out of that span as its own `[SSN]` span, covering the same characters; the pieces
+  around it keep the span's kind and tag, and `counts` counts the span once. `find_spans` also re-scans as `redact`
+  does (its spans replaced by their tags, up to three passes) and adds what those passes hide that it left showing,
+  as their kind, so it covers every letter and digit `redact` hides: a span can stop inside a dash-joined run (`DL
+  12345` then two SSNs joined by a dash: the license value takes the first and its dash), and the rest only matches
+  once that span is a tag.
+  A chain of two or more `ddd-dd-dddd` shapes joined by single dashes is hidden whenever one of its shapes is a
+  valid SSN or ITIN, whatever comes before it (a label, a span reaching in, `Ref`, `Part no.`, or nothing): each
+  valid shape as `[SSN]` or `[ITIN]`, counted once, at any length and in one sweep. An invalid shape in it
+  (`000-12-3456`) does not end it: its digits are hidden as a number and not counted, along with any digits (up to
+  19) an invalid first or last shape is fused onto. A chain of invalid shapes only (`000-12-3456-000-11-2222`) is no
+  SSN and stays. So a part number made of 3-2-4 groups is hidden and its field dropped. A first shape that reads as a
+  year-month stub (`2030-01-1234-`) is no link. A chain ends at anything but a single dash: past a space or a double
+  dash the shapes are a separate value, and a dash-joined run of them there is a chain of its own, hidden the same
+  way; a lone shape after a space is an SSN of its own, but one after a double dash shows. Each kind other than
+  `ssn`, `itin` and numbers then counts at most what `redact` counts; `redact` can count more where its re-scans
+  find a value again inside text already hidden (a second license). This makes `find_spans` cost about what
+  `redact` costs. A dash-joined shape in an ID that is not read as an SSN (above) adds no `ssn` count, and digits
+  neither scan hides stay showing in both (`SSN: 12345-` then two dash-joined SSNs: the `12345-` stays).
   A card tag shows the last four digits only
   when they are unambiguous: when overlapping Luhn-valid stretches in one run end at different groups, or a
   19-digit card's first sixteen are a card too, the tag is a plain `[CARD]`, since the last four could belong to a

@@ -12,18 +12,13 @@ Known gaps, each with what was seen. Fake data only in any example.
     above or below the label; the nearest date within two lines is taken, never past another
     signature line. This fits the symptom seen on a real contract (the seller's date taken), but
     that contract was never re-run.
-- **Fused SSNs: two trade-offs left to the owner.** An SSN fused with no separator is hidden when it
-  follows an SSN or tax-ID label, or when the fused run has 6+ digits. Both rules give something up:
-  - An unlabelled shape with 1 to 5 digits glued on (`1<ssn>`, `<ssn>12`) stays visible, so that part
-    numbers stay readable. A stray footnote digit or an OCR digit beside a real SSN leaks this way.
-  - A long head with a valid 3-2-4 tail (`Tracking 9400111899-12-3456`) is hidden as an SSN, so its
-    field is dropped.
-  - A chain of SSN shapes joined by single dashes is hidden once a span or a glued shape reaches into it
-    (`SSN: 12345<ssn>-<ssn>`, `Acct 12345<ssn>-<ssn>`, a license run of any length), or when it starts a few
-    characters after an SSN or tax-ID label, even with an invalid first shape (`SSN: 000-12-3456-<ssn>`). A
-    chain that nothing reaches into (`Ref <ssn>-<ssn>`, or after `Order #` or `Tel`) still stays as an ID. Hiding that too widens what counts as an SSN, like
-    the shapes in the SSN-shape decision.
-  Widening the first rule or narrowing the second is the owner's decision, made together with the SSN-shape widening.
+- **Fused SSNs and chains: decided, favour hiding.** A real SSN missed can't be undone; a field wrongly dropped
+  shows in the dropped count. Now hidden: a valid shape fused onto a run of any length (`1<ssn>`, `<ssn>12`,
+  `Item 12345<ssn>`), and a dash-joined chain of shapes holding a valid one, whatever reaches into it (`Ref
+  <ssn>-<ssn>`, or after `Order #` or `Tel`). The cost: an ID in 4-2-4 to 8-2-4 form, a long head with a valid
+  3-2-4 tail (`Tracking 9400111899-12-3456`), or a part number made of 3-2-4 groups is hidden as an SSN and its
+  field dropped. Still showing: a year-month stub (`2030-01-1234567890`), a chain of invalid shapes only, and a lone
+  shape after a double dash or other dash-joined IDs (docs/engine.md, Limits).
 - **`wrong` can miscount a value the local model reached.** `fields --llm` counts a hidden value once per
   document, so a model candidate on a value the extractor already counted adds nothing. `wrong` re-runs only the
   extractor and swaps its old count for its new one: if the re-run no longer reaches that value, the total loses
