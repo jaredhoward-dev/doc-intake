@@ -1,0 +1,315 @@
+"""Seeded random fuzzing of the detectors, standard library only (stands in for ClusterFuzzLite until pip is allowed).
+
+Each case is receipt-like filler (words, amounts, dates, dashes, digit runs, punctuation, newlines) with fake values
+planted in it: valid SSN and ITIN shapes (alone, fused onto digits, dash-touched, chained), Luhn-valid card numbers
+with issuer prefixes (plain or grouped), routing numbers that pass the ABA checksum, e-mail addresses and phone numbers,
+each in a context the detectors promise to hide it in (docs/engine.md, Limits). For every case:
+
+1. no letter or digit of a planted value is left showing by redact, and its text never appears in the output;
+2. find_spans covers every letter and digit redact hides, its spans sorted and non-overlapping;
+3. every digit the frozen round-5 detector (tests/_detect_r5.py) hid, through find_spans or redact, stays hidden;
+4. nothing raises, and a case takes well under a second.
+
+Every value is built at run time from a fixed seed, so nothing here is a real number. A longer run:
+DOC_INTAKE_FUZZ_CASES=5000 python3 -I -m pytest -q tests/test_detect_fuzz.py. A failure names the case index and the
+text, so `_case(index)` rebuilds it.
+"""
+import os
+import random
+import re
+import time
+
+import pytest
+
+import _detect_r5 as frozen
+from doc_intake import detect
+
+SEED = 20261202
+CASES = int(os.environ.get("DOC_INTAKE_FUZZ_CASES", "300"))
+SLOW = 1.0  # seconds a case may take, generous so a busy CI runner isn't flaky
+
+WORDS = ["Total", "Subtotal", "TAX", "Qty", "Item", "Store", "Thank", "you", "Cashier", "Ref", "Order", "SKU", "Paid",
+         "Visa", "Change", "Due", "Invoice", "Balance", "Smith", "ORD", "Tel", "Part", "no."]
+PUNCT = [".", ",", ":", ";", "#", "/", "(", ")", "*", "$", "%", "&"]
+SAFE = [" ", "\n", ", ", ": ", " (", ") ", "; ", "\t", " # ", " * "]  # contexts every detector promises to hide in
+
+
+def _filler(rng):
+    r = rng.random()
+    if r < 0.30:
+        return rng.choice(WORDS)
+    if r < 0.42:
+        return "$%d.%02d" % (rng.randint(0, 9999), rng.randint(0, 99))
+    if r < 0.50:
+        return rng.choice(["%02d/%02d/%d" % (rng.randint(1, 12), rng.randint(1, 28), rng.randint(2020, 2039)),
+                           "%d-%02d-%02d" % (rng.randint(2020, 2039), rng.randint(1, 12), rng.randint(1, 28)),
+                           "Jan %d, %d" % (rng.randint(1, 28), rng.randint(2020, 2039))])
+    if r < 0.65:
+        return "".join(rng.choice("0123456789") for _ in range(rng.randint(1, 12)))
+    if r < 0.75:
+        return rng.choice(["-", "--", " - ", "-" * rng.randint(3, 12)])
+    if r < 0.85:
+        return rng.choice(PUNCT)
+    return rng.choice([" ", "  ", "\n", "\n\n", "\t", " " * rng.randint(2, 40)])
+
+
+def _digits(rng, n):
+    return "".join(rng.choice("0123456789") for _ in range(n))
+
+
+def _ssn(rng):
+    area = rng.randint(100, 899)  # never 0xx or 9xx: a 2 or 1 before it can't make a year-month stub (20xx-01, 19xx-)
+    while area == 666:
+        area = rng.randint(100, 899)
+    shape = (str(area), "%02d" % rng.randint(1, 99), "%04d" % rng.randint(1, 9999))
+    assert detect.ssn_kind(*shape) == "ssn", shape
+    return "-".join(shape)
+
+
+def _itin(rng):
+    shape = ("9" + _digits(rng, 2), "%02d" % rng.choice(sorted(detect.ITIN_GROUPS)), "%04d" % rng.randint(1, 9999))
+    assert detect.ssn_kind(*shape) == "itin", shape
+    return "-".join(shape)
+
+
+def _bad_shape(rng):
+    shape = (rng.choice(["000", "666"]), "%02d" % rng.randint(1, 99), "%04d" % rng.randint(1, 9999))
+    assert detect.ssn_kind(*shape) is None, shape
+    return "-".join(shape)
+
+
+ISSUERS = [("4", 16), ("4", 13), ("4", 19), ("51", 16), ("55", 16), ("2221", 16), ("2720", 16), ("34", 15),
+           ("37", 15), ("6011", 16), ("65", 16), ("3528", 16), ("3589", 16), ("36", 14), ("300", 14)]
+
+
+def _luhn_digit(body):
+    """The check digit that makes body + it pass Luhn."""
+    for d in "0123456789":
+        if detect.luhn_ok(body + d):
+            return d
+    raise AssertionError(body)
+
+
+def _card(rng):
+    prefix, n = rng.choice(ISSUERS)
+    body = prefix + _digits(rng, n - len(prefix) - 1)
+    d = body + _luhn_digit(body)
+    assert detect.is_card(d), d
+    return d
+
+
+def _routing(rng):
+    head = "%02d" % rng.choice(sorted(detect.ABA_PREFIXES)) + _digits(rng, 6)
+    w = (3, 7, 1, 3, 7, 1, 3, 7)
+    d = head + str(-sum(int(c) * k for c, k in zip(head, w)) % 10)
+    assert detect.aba_ok(d), d
+    return d
+
+
+def _email(rng):
+    local = "".join(rng.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(rng.randint(1, 10)))
+    if rng.random() < 0.3:
+        local += "." + "".join(rng.choice("abcdefgh") for _ in range(rng.randint(1, 5)))
+    return local + "@" + rng.choice(["example.com", "example.org", "mail.example.net"])
+
+
+def _phone(rng):
+    a, b, c = str(rng.randint(2, 9)) + _digits(rng, 2), str(rng.randint(2, 9)) + _digits(rng, 2), _digits(rng, 4)
+    return rng.choice(["(%s) %s-%s", "%s-%s-%s", "%s.%s.%s", "%s %s %s", "+1 %s-%s-%s", "1-%s-%s-%s"]) % (a, b, c)
+
+
+# What may touch a plant on each side: an SSN shape is hidden whatever touches it (a fused run, a dash, a word), a
+# plain card or routing number fused onto digits becomes a long number; "" lets the next filler token touch it.
+SSN_LEFT = SAFE + ["", "", "-", "--", "ORD-", "Smith--", "1", "12345", "Item 12345", "1234567890", "12345-",
+                   "2030-12-31-", "Ref ", "x", "SSN: ", "Acct 12345", "DL 12345"]
+SSN_RIGHT = SAFE + ["", "", "-", "-Smith", "12", "1111111111", "-12", "/1234", "-30722", "--12", " -12"]
+CARD_LEFT = SAFE + ["", "Card ", "x", "#", "12", "-"]
+ROUTING_LEFT = SAFE + ["", "ABA ", "RTN: ", "x", "12"]  # never a dash: see test_dash_touched_routing_number_shows
+ROUTING_RIGHT = SAFE + ["", "x", "12"]
+
+
+def _plant(rng):
+    """(text, [(offset, length, kind)]): one planted value or chain in its context; offsets are within text."""
+    r = rng.random()
+    if r < 0.35:
+        value = _ssn(rng) if rng.random() < 0.75 else _itin(rng)
+        kind = detect.ssn_kind(*value.split("-"))
+        left, right = rng.choice(SSN_LEFT), rng.choice(SSN_RIGHT)
+        return left + value + right, [(len(left), len(value), kind)]
+    if r < 0.50:  # a dash-joined chain of shapes holding at least one valid one
+        links = []
+        for _ in range(rng.randint(2, 5)):
+            links.append(rng.choice([_ssn, _ssn, _itin, _bad_shape])(rng))
+        if not any(detect.ssn_kind(*s.split("-")) for s in links):
+            links[rng.randrange(len(links))] = _ssn(rng)
+        left, right = rng.choice(SSN_LEFT), rng.choice(SSN_RIGHT)
+        text, plants = left, []
+        for i, s in enumerate(links):
+            if i:
+                text += "-"
+            k = detect.ssn_kind(*s.split("-"))
+            if k:
+                plants.append((len(text), len(s), k))
+            text += s
+        return text + right, plants
+    if r < 0.68:
+        d = _card(rng)
+        if len(d) == 16 and rng.random() < 0.5:  # grouped 4-4-4-4, only where nothing touches it
+            sep = rng.choice([" ", "-"])
+            value = sep.join(d[i:i + 4] for i in range(0, 16, 4))
+            left, right = rng.choice(SAFE), rng.choice(SAFE)
+        elif len(d) == 15 and rng.random() < 0.5:  # grouped 4-6-5
+            value = " ".join((d[:4], d[4:10], d[10:]))
+            left, right = rng.choice(SAFE), rng.choice(SAFE)
+        else:
+            value = d
+            left, right = rng.choice(CARD_LEFT), rng.choice(SAFE + ["", "x", "12", "-"])
+        return left + value + right, [(len(left), len(value), "card")]
+    if r < 0.80:
+        value = _routing(rng)
+        left, right = rng.choice(ROUTING_LEFT), rng.choice(ROUTING_RIGHT)
+        return left + value + right, [(len(left), len(value), "routing")]
+    if r < 0.90:
+        value = _email(rng)
+        left, right = rng.choice(SAFE + ["", "x", "Email: "]), rng.choice(SAFE)
+        return left + value + right, [(len(left), len(value), "email")]
+    value = _phone(rng)
+    left, right = rng.choice(SAFE + ["Tel: "]), rng.choice(SAFE)
+    return left + value + right, [(len(left), len(value), "phone")]
+
+
+def _case(index):
+    """(text, plants) for case index: plants are [(start, end, kind)] in text."""
+    rng = random.Random(SEED * 1_000_003 + index)
+    text, plants = "", []
+    for _ in range(rng.randint(1, 4)):
+        for _ in range(rng.randint(0, 8)):
+            text += _filler(rng)
+        piece, found = _plant(rng)
+        if found[0][2] == "routing" and text.endswith("-") and piece[0].isdigit():
+            text += " "  # filler's dash would touch it: the known gap below, kept out of the loop
+        base = len(text)
+        text += piece
+        plants += [(base + o, base + o + n, k) for o, n, k in found]
+        if found[0][2] == "routing" and piece[-1].isdigit():
+            text += " "
+    for _ in range(rng.randint(0, 6)):
+        text += _filler(rng)
+    if rng.random() < 0.5:  # a plant at a line edge: the text's very start or end, nothing before or after it
+        piece, found = _plant(rng)
+        if rng.random() < 0.5:
+            cut = len(piece) - len(piece.lstrip(" \t\n"))
+            piece = piece[cut:]
+            plants = [(s + len(piece) + 1, e + len(piece) + 1, k) for s, e, k in plants]
+            plants += [(o - cut, o - cut + n, k) for o, n, k in found]
+            text = piece + "\n" + text
+        else:
+            piece = piece.rstrip(" \t\n")
+            base = len(text) + 1
+            text += "\n" + piece
+            plants += [(base + o, base + o + n, k) for o, n, k in found]
+    return text, plants
+
+
+def _covered(spans, n):
+    c = [False] * n
+    for s, e, _, _ in spans:
+        for k in range(s, e):
+            c[k] = True
+    return c
+
+
+def _frozen_redact_kept(text):
+    """Positions in text whose characters the frozen redact left as they were (as tests/test_detect_differential.py)."""
+    chars, orig = list(text), list(range(len(text)))
+    for _ in range(3):
+        spans = frozen.find_spans("".join(chars))
+        if not spans:
+            break
+        nc, no, pos = [], [], 0
+        for s, e, _, tag in spans:
+            nc += chars[pos:s] + list(tag)
+            no += orig[pos:s] + [None] * len(tag)
+            pos = e
+        chars, orig = nc + chars[pos:], no + orig[pos:]
+    return {o for o in orig if o is not None}
+
+
+def _check(index, text, plants):
+    """Assert the four properties for one case; a failure names the case and its (fake) text."""
+    where = "case %d (seed %d): %r" % (index, SEED, text)
+    t0 = time.perf_counter()
+    spans = detect.find_spans(text)
+    red, _, kept = detect._redact_map(text)
+    elapsed = time.perf_counter() - t0
+    kept = set(kept)
+    alnum = [k for k, ch in enumerate(text) if ch.isalnum()]
+
+    # 1. no planted value shows
+    for s, e, kind in plants:
+        showing = [k for k in range(s, e) if text[k].isalnum() and k in kept]
+        assert not showing, "%s: %s %r shows in %r" % (where, kind, text[s:e], red)
+        assert text[s:e] not in red, "%s: %s %r in %r" % (where, kind, text[s:e], red)
+
+    # 2. find_spans covers what redact hides, sorted and non-overlapping
+    assert all(s < e for s, e, _, _ in spans), ("empty span", where)
+    assert all(a[1] <= b[0] for a, b in zip(spans, spans[1:])), ("overlap", where, spans)
+    cov = _covered(spans, len(text))
+    short = [k for k in alnum if k not in kept and not cov[k]]
+    assert not short, ("find_spans short of redact", where, short, spans)
+
+    # 3. at least what round 5 hid
+    old_cov = _covered(frozen.find_spans(text), len(text))
+    digits = [k for k in alnum if text[k].isdigit()]
+    assert all(cov[k] for k in digits if old_cov[k]), ("find_spans hides less than round 5", where)
+    old_kept = _frozen_redact_kept(text)
+    assert all(k in old_kept for k in digits if k in kept), ("redact hides less than round 5", where, red)
+
+    # 4. quick
+    assert elapsed < SLOW, ("slow: %.2fs" % elapsed, where)
+
+
+def test_fuzz_detectors():
+    kinds = set()
+    for index in range(CASES):
+        text, plants = _case(index)
+        try:
+            _check(index, text, plants)
+        except AssertionError:
+            raise
+        except Exception as exc:  # 4. nothing raises: name the case
+            raise AssertionError("case %d (seed %d) raised %r: %r" % (index, SEED, exc, text)) from exc
+        kinds.update(k for _, _, k in plants)
+    # the generator does reach every kind, so the loop isn't vacuous
+    assert kinds >= {"ssn", "itin", "card", "routing", "email", "phone"} or CASES < 50, kinds
+
+
+def test_cases_plant_what_they_say():
+    # each recorded plant is the value it names, in the text at its offsets
+    for index in range(min(CASES, 300)):
+        text, plants = _case(index)
+        for s, e, kind in plants:
+            v = text[s:e]
+            if kind in ("ssn", "itin"):
+                assert re.fullmatch(r"\d{3}-\d{2}-\d{4}", v) and detect.ssn_kind(*v.split("-")) == kind, (index, v)
+            elif kind == "card":
+                assert detect.is_card(re.sub(r"\D", "", v)), (index, v)
+            elif kind == "routing":
+                assert detect.aba_ok(v), (index, v)
+            elif kind == "email":
+                assert "@" in v, (index, v)
+            else:
+                assert len(re.sub(r"\D", "", v)) >= 10, (index, v)
+
+
+def test_fuzz_case_is_reproducible():
+    assert _case(7) == _case(7)
+    assert _case(7) != _case(8)
+
+
+@pytest.mark.xfail(strict=True, reason="a valid routing number a dash touches is not found (_NINE's (?<![\\d-]) and "
+                                       "(?![\\d-])); found by this fuzz test, see docs/followups.md")
+@pytest.mark.parametrize("text", ["ABA-111111118 end", "Routing 111111118- end"])
+def test_dash_touched_routing_number_shows(text):
+    red, _ = detect.redact(text)
+    assert "111111118" not in red, red

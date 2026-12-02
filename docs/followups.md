@@ -30,3 +30,9 @@ Known gaps, each with what was seen. Fake data only in any example.
   it (pinned in `tests/test_wrong.py`), and if it newly reaches a value only the model counted, the total counts
   it twice. Fixing it needs each document's merged keys kept with the task, which the task file never holds;
   `fields --replaces --llm` recounts from scratch.
+- **A routing number a dash touches shows (found by `tests/test_detect_fuzz.py`).** A 9-digit number that passes
+  the ABA checksum is hidden only with no digit or dash on either side, so `ABA-111111118` and `Routing 111111118-`
+  come out unchanged (`redact` hides nothing). The fuzz loop keeps dashes away from its routing plants, and
+  `test_dash_touched_routing_number_shows` is a strict xfail on those two texts: fixing it turns that test into a
+  failure, to be dropped with the fix. A fix is additive (a span over a dash-touched valid routing number), so it
+  only hides more; the cost to weigh is dashed IDs whose 9-digit part passes the prefix and checksum by chance.

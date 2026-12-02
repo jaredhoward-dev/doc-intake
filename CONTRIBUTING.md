@@ -5,6 +5,9 @@
 - `doc_intake/` stays stdlib-only and host-agnostic (see `CLAUDE.md`).
 - Tests: `python3 -I -m pytest -q tests`, and a test that fails without your
   change.
+- Detector changes: `tests/test_detect_fuzz.py` plants fake values in seeded random text (300 cases by
+  default). For a longer run: `DOC_INTAKE_FUZZ_CASES=50000 python3 -I -m pytest -q tests/test_detect_fuzz.py`
+  (about a minute). A failure names the case index and its text.
 - A version bump changes both `pyproject.toml` and `doc_intake.__version__`; `tests/test_packaging.py`
   checks they match.
 - Pull request titles follow Conventional Commits (`feat:`, `fix:`, `docs:`, ...).
