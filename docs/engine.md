@@ -160,15 +160,19 @@ Read these before trusting it:
   holds a card, such a number or a plain number of 10+ digits is hidden as an SSN. A valid `ddd-dd-dddd` shape
   fused with no separator onto other digits, however few (`1234567890` then the SSN, the SSN then `1111111111`, or
   a stray digit or short part number: `1` or `Item 12345` then the SSN, the SSN then `12`), is hidden as an SSN,
-  and the run it is fused onto (up to 19 digits) as a number. So an ID in 4-2-4 to 8-2-4 form (`SKU 12345-67-8901`)
-  or 3-2-5 and longer is hidden and its field dropped. A year-month stub (`2030-01-1234567890`) is a dated
+  and the run it is fused onto (up to 19 digits) as a number. A valid shape with no digit directly before or after
+  it is hidden and counted on its own, whatever dash, word or punctuation touches it (`Smith--`, `ORD-`, `12345-` or
+  `2030-12-31-` then the SSN, the SSN then `-` or `-Smith`); only the 3-2-4 itself is hidden, the digits a dash
+  joins to it stay. Realistic IDs this hides, with their field dropped: 4-2-4 policy and claim numbers (`Policy
+  1234-56-7890`), 5-2-4 and 8-2-4 SKUs (`SKU 12345-67-8901`), `ORD-123-45-67890` and other 3-2-5 or longer shapes,
+  a dashed tracking number with a 3-2-4 tail (`Tracking 9400111899-12-3456`), and part numbers made of 3-2-4
+  groups, whenever the 3-2-4 part is a valid SSN or ITIN. A year-month stub (`2030-01-1234567890`) is a dated
   reference, not an SSN, unless an SSN, social security, TIN or tax ID label sits a few characters before it. These
   additions sit on top of the round-5 detector, kept whole: every span it made, and every re-scan of redact, stays,
   so the detector hides at least what it hid (`tests/test_detect_differential.py` checks this against a frozen
-  copy). In other dash-joined IDs, after an expiry (`12/29-`) or a date, after a double dash, a number under 10
-  digits or bare 4-digit groups, a lone SSN-shaped group is left alone, and digits joined to an SSN by a dash stay
-  unless another span or a re-scan (below) takes them. An account or card tag whose value holds or runs into a valid
-  `ddd-dd-dddd` shape (fused or not) shows no digits. A glued or fused SSN or ITIN is counted once (`ssn`, `itin`)
+  copy). Digits joined to an SSN by a dash stay unless another span or a re-scan (below) takes them. An account or
+  card tag whose value holds or runs into a valid `ddd-dd-dddd` shape (fused or not) shows no digits. A glued, fused
+  or lone SSN or ITIN is counted once (`ssn`, `itin`)
   even when another span hides it whole (`Acct 12345` then the SSN gives `[ACCOUNT]` and counts `account 1, ssn
   1`); in `find_spans` it is cut out of that span as its own `[SSN]` span, covering the same characters; the pieces
   around it keep the span's kind and tag, and `counts` counts the span once. `find_spans` also re-scans as `redact`
@@ -182,13 +186,14 @@ Read these before trusting it:
   (`000-12-3456`) does not end it: its digits are hidden as a number and not counted, along with any digits (up to
   19) an invalid first or last shape is fused onto. A chain of invalid shapes only (`000-12-3456-000-11-2222`) is no
   SSN and stays. So a part number made of 3-2-4 groups is hidden and its field dropped. A first shape that reads as a
-  year-month stub (`2030-01-1234-`) is no link. A chain ends at anything but a single dash: past a space or a double
+  year-month stub (`2030-01-1234-`) is no link (the links after it are hidden, the stub stays), unless an SSN or
+  taxpayer-ID label sits before it. A chain ends at anything but a single dash: past a space or a double
   dash the shapes are a separate value, and a dash-joined run of them there is a chain of its own, hidden the same
-  way; a lone shape after a space is an SSN of its own, but one after a double dash shows. Each kind other than
+  way, and a lone shape there is hidden on its own. Each kind other than
   `ssn`, `itin` and numbers then counts at most what `redact` counts; `redact` can count more where its re-scans
   find a value again inside text already hidden (a second license). This makes `find_spans` cost about what
-  `redact` costs. A dash-joined shape in an ID that is not read as an SSN (above) adds no `ssn` count, and digits
-  neither scan hides stay showing in both (`SSN: 12345-` then two dash-joined SSNs: the `12345-` stays).
+  `redact` costs. Digits neither scan hides stay showing in both (`SSN: 12345-` then two dash-joined SSNs: the
+  `12345-` stays).
   A card tag shows the last four digits only
   when they are unambiguous: when overlapping Luhn-valid stretches in one run end at different groups, or a
   19-digit card's first sixteen are a card too, the tag is a plain `[CARD]`, since the last four could belong to a
