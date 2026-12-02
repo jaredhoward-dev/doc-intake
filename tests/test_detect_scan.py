@@ -33,7 +33,7 @@ def test_approve_refuses_without_a_terminal(rec, capsys):
 # ---------------------------------------------------------------- detectors
 @pytest.mark.parametrize("text,kind", [
     (f"SSN {SSN}", "ssn"),
-    ("social security number 078051120", "ssn"),
+    (f"social security number {SSN.replace('-', '')}", "ssn"),
     (f"card {CARD}", "card"),
     (f"card {CARD_SPACED}", "card"),
     ("amex 378282246310005", "card"),
@@ -281,6 +281,7 @@ def _ssn_like(area, group, serial):
 def test_ssn_glued_to_a_card_is_hidden(text, want_red, want_counts):
     # 4111111111111111078 passes is_card by chance, so the card swallowed 078 and its tag showed 1078, while 05-1120
     # stayed in the text; with another SSN the whole group stayed. The SSN-shaped group is now its own span.
+    # (That 078 case is pinned in test_ssn_glued_to_a_card_pins_the_tag; here {ssn} is helpers.SSN.)
     text = text.format(ssn=SSN, itin=_ssn_like("912", "70", "1234"))
     red, c = detect.redact(text)
     assert red == want_red and c == want_counts, red
@@ -349,9 +350,9 @@ def test_invalid_ssn_shapes_beside_a_card_are_pinned(area, group, serial, before
 
 def test_ambiguous_card_run_tag_shows_no_digits_even_beside_a_glued_ssn():
     # Five groups g0..g4, then a dash and the SSN. g0..g3 and g1..g4 are both 16-digit Visa numbers (different
-    # starts, different ends), and g2 g3 g4 plus the SSN's 078-05 is a 17-digit UnionPay number, so the merged card
-    # span runs into the SSN. The SSN outranks it and clips it to g0..g4: 20 digits, not a card, and the span is
-    # ambiguous, so its tag shows no digits.
+    # starts, different ends), and g2 g3 g4 plus the SSN's first five digits is a 17-digit UnionPay number, so the
+    # merged card span runs into the SSN. The SSN outranks it and clips it to g0..g4: 20 digits, not a card, and the
+    # span is ambiguous, so its tag shows no digits.
     def complete(partial):
         return next(partial + d for d in "0123456789" if detect.luhn_ok(partial + d))
 
@@ -373,8 +374,9 @@ def test_ambiguous_card_run_tag_shows_no_digits_even_beside_a_glued_ssn():
     assert "last4" not in red
 
     # Even when the SSN clips the ambiguous span down to a piece that is itself a whole card, the tag stays bare.
-    # Here g0..g3 is a Visa and g1 g2 g3 plus 078-05 a 17-digit Diners number; once the SSN takes 078-05, g0..g3 is
-    # the only card left, but which stretch was the card is still a guess, so no digits are shown.
+    # Here g0..g3 is a Visa and g1 g2 g3 plus the SSN's first five digits a 17-digit Diners number; once the SSN
+    # takes those, g0..g3 is the only card left, but which stretch was the card is still a guess, so no digits are
+    # shown.
     def build_diners(k):
         g0, g1, g2 = "4000", f"38{k:02d}", "5678"
         return [g0, g1, g2, complete(g0 + g1 + g2 + "123")[-4:]]

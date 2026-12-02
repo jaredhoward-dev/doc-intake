@@ -1,7 +1,8 @@
 """Shared test helpers: fake values, an inbox in the throwaway root, and running the fake host's CLI.
 
-Every value is fake: the SSN is the well-known invalid example, built at run time so a pre-commit SSN check never
-sees it in the source; the card numbers are test numbers; the routing number is made up to pass the checksum.
+Every value is fake: the SSN is made up (valid range, so the detector takes it; not a published specimen), built at
+run time so a pre-commit SSN check never sees it in the source; the card numbers are test numbers; the routing number
+is made up to pass the checksum.
 """
 import os
 import stat
@@ -9,7 +10,7 @@ import stat
 import host
 from doc_intake import places
 
-SSN = "078" + "-05-" + "1120"
+SSN = "531" + "-72-" + "4086"
 CARD = "4111111111111111"
 CARD_SPACED = "4111 1111 1111 1111"
 ROUTING = "111111118"            # 3-7-1 checksum passes, prefix 11 is valid; not a real bank
