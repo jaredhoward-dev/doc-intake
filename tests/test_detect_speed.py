@@ -282,3 +282,16 @@ def test_many_ibans_and_long_group_runs_are_fast():
     gaps = "".join("GB82 WEST" + " " * 40 + "\n" + " " * 40 for _ in range(20000))
     spans, took = _timed(detect._iban_spans, gaps)
     assert spans == [] and took < BOUND_S, f"_iban_spans took {took:.1f}s"
+
+
+def test_many_unlabelled_mixed_gap_ibans_are_fast():
+    # with no label, mixed separators, column gaps of up to 16 and one line break (a published example, not a real
+    # account): each start reads a bounded number of characters, so linear in the page
+    n = 20000
+    page = "\n".join(f"Pay GB82  WEST-1234 5698.7654\t\t32 Ref x{i}" for i in range(n))
+    spans, took = _timed(detect.find_spans, page)
+    assert detect.counts(spans) == {"iban": n}
+    assert took < BOUND_S, f"find_spans took {took:.1f}s"
+    near = "".join("GB82 -./ WEST" + " " * 16 + "\n" + " " * 16 + "12-34 5x " for _ in range(n))
+    spans, took = _timed(detect._iban_spans, near)
+    assert spans == [] and took < BOUND_S, f"_iban_spans took {took:.1f}s"

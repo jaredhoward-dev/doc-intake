@@ -2007,8 +2007,6 @@ def _bad_digit(iban):
     IBAN_GB.lower(), _iban_groups(IBAN_DE.lower()),  # lower case with no IBAN label
     IBAN_GB + "7", IBAN_NL[:-1],  # one longer or shorter than the country's length
     "x" + IBAN_GB, IBAN_GB + "x",  # inside a longer word
-    "GB82 WEST-1234 5698 7654 32",  # mixed separators
-    "GB82  WEST  1234  5698  7654  32",  # double spaces: column gaps
     f"Ref {IBAN_GB[:2]} {IBAN_GB[2:]}",  # a gap inside its first four with no IBAN label
     f"IBAN: {IBAN_GB[:2]}\n\n{IBAN_GB[2:]}",  # a blank line inside it
     "NO0000000000040", "NO0100000000022", "NO9900000000004",  # mod-97 passes, but check digits 00, 01 and 99 can't be
@@ -2089,11 +2087,65 @@ def test_iban_after_a_label_glued_or_wrapped(text, want):
     f"IBAN {IBAN_DE}5", f"IBAN 5{IBAN_DE}",  # a digit glued to it, even after a label
     f"{_iban_groups(IBAN_GB)[:9]}\n{_iban_groups(IBAN_GB)[10:14]}\n{_iban_groups(IBAN_GB)[15:]}",  # two line breaks
     f"{_iban_groups(IBAN_GB)[:9]}\n\n{_iban_groups(IBAN_GB)[10:]}",  # a blank line between
-    "GB82.WEST/1234.5698.7654.32",  # mixed separators
     "Version 1.2.3.4 AB12.CDEF.3456", "Total 12.34/56.78 on 01/02/2030", "Ref GB82.12.34", "DE12/ABCD/2030",
     "Tab\tGB82\tWEST\tTotal", "SKU AB12.CDEF.3456.7890.1234.56",
 ])
 def test_iban_new_shapes_false_positives_stay(text):
+    red, c = detect.redact(text)
+    assert "iban" not in c and "iban" not in detect.counts(detect.find_spans(text)), (text, red, c)
+
+
+# ---------------------------------------------------------------- IBANs with no label: mixed gaps, one line break
+_NO_SYN = "NO9386011117947"  # synthetic, passes mod-97
+
+
+@pytest.mark.parametrize("text, want", [
+    ("GB82 WEST-1234 5698.7654 32", "[IBAN]"),  # mixed separators
+    ("GB82.WEST/1234.5698.7654.32", "[IBAN]"),
+    ("Pay GB82 - WEST 1234/5698 7654 32 now", "Pay [IBAN] now"),  # a gap of several separators
+    ("GB82  WEST  1234  5698  7654  32", "[IBAN]"),  # column gaps
+    ("DE89 3704 0044  0532 0130 00", "[IBAN]"),  # one column gap among single spaces
+    ("Total due\tGB82\tWEST\t\t1234\t5698   7654\t32\n", "Total due\t[IBAN]\n"),
+    (f"{_iban_groups(IBAN_FR, '   ')}", "[IBAN]"),
+    ("GB82WEST1234\n5698765432", "[IBAN]"),  # compact, broken across one line break
+    (f"Pay to {IBAN_DE[:9]}  \r\n  {IBAN_DE[9:]} by Friday", "Pay to [IBAN] by Friday"),
+    (f"{_NO_SYN[:4]}\n{_NO_SYN[4:]}", "[IBAN]"),  # broken right after its first four
+    ("GB82 WEST 12\n34 5698 7654 32", "[IBAN]"),  # grouped, broken once mid-group
+    ("GB82-WEST-1\n234-5698-7654-32 end", "[IBAN] end"),
+    ("GB82 WEST-1234 5698.7654 32, BIC WESTGB2L", "[IBAN], BIC WESTGB2L"),
+    ("(GB82  WEST  1234  5698  7654  32)", "([IBAN])"),
+    ("GB82 WEST-1234 5698.7654 32\nGB82WEST1234\n5698765432", "[IBAN]\n[IBAN]"),
+])
+def test_iban_mixed_gaps_or_one_break_with_no_label(text, want):
+    red = _split_hidden_and_agree(text, {"iban": want.count("[IBAN]")})
+    assert red == want, red
+    for iban in (IBAN_GB, IBAN_DE, IBAN_FR, _NO_SYN):
+        assert iban[:4] not in red, red
+
+
+def test_iban_mixed_beside_a_strict_one_and_other_values():
+    text = f"IBAN {IBAN_DE} or GB82 WEST-1234 5698.7654 32, SSN {SSN}"
+    red, c = detect.redact(text)
+    assert c == detect.counts(detect.find_spans(text)) and c["iban"] == 2 and c["ssn"] == 1, (red, c)
+    assert red == "IBAN [IBAN] or [IBAN], SSN [SSN]", red
+
+
+@pytest.mark.parametrize("text", [
+    "DE 12 items", "DE12 items in stock", "GB82 WEST", "Row DE12  3456  7890  1234",  # a word, too short
+    "GB82 WEST-1234 5698.7654 33",  # mod-97 fails
+    "GB82 WEST-1234 5698.7654 32 1234",  # a digit after it on its line: a column of a table row, not its end
+    "GB82 WEST-1234 5698.7654 32x", "xGB82 WEST-1234 5698.7654 32", "5GB82 WEST-1234 5698.7654 32",  # glued
+    "gb82 west-1234 5698.7654 32", "Gb82  West  1234  5698  7654  32",  # lower case with no label
+    "GB82 WEST-12345698.7654 32",  # a group of 8: groups make no sense
+    "GB82WE ST12-3456 9876 5432",  # a gap inside a group
+    "GB82 WEST" + " " * 17 + "1234 5698 7654 32",  # a gap longer than 16
+    "GB82WEST1234\n5698\n765432",  # two line breaks
+    "GB82WEST1234\n\n5698765432",  # a blank line
+    "GB82 WEST-1234 -\n5698.7654 32",  # separators before the line break
+    "GB 82WEST-1234 5698.7654 32",  # a gap inside its first four, no label
+    "SKU XY12 3456-7890.1234 5678",  # no such country
+])
+def test_iban_mixed_false_positives_stay(text):
     red, c = detect.redact(text)
     assert "iban" not in c and "iban" not in detect.counts(detect.find_spans(text)), (text, red, c)
 
@@ -2179,7 +2231,6 @@ def test_labelled_iban_with_any_gaps_is_hidden_whole(text, want):
     "IBAN DE89 3704 0044\n  \n0532 0130 00",
     "IBAN DE89 3704 0044 0532 0130 001",  # a digit past its length
     "IBAN DE89 3704 0044 0532 0130 0",  # one short
-    "DE89 3704 0044  0532 0130 00",  # a column gap with no label: no IBAN (a documented gap)
     "IBAN DE89 3704 0044 " + " " * 50 + "0532 0130 00",  # a gap past 40 blanks
     # an all-digit ID with a country prefix, or a mod-97 failure: no IBAN
     "GB83WEST12345698765432", "NO9386011117948", "Order NO12345678901 shipped", "VAT DE123456789",

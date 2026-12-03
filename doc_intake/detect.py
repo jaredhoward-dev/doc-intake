@@ -1853,6 +1853,10 @@ _IBAN_LABEL = re.compile(r"(?i:(?<![A-Za-z])iban)[^\n]{0,12}\Z")
 _IBAN_REACH = 16  # characters before a value an IBAN label may start in: the label, then up to 12
 _IBAN_GAP = re.compile(r"[^\S\n]{0,40}(?:\r?\n[^\S\n]{0,40})?")  # after a label: blanks, at most one line end each
 _IBAN_LOOSE_CHUNKS = 34  # gaps read after a label, at most: one per character of the longest IBAN
+# with no label, mixed separators or column gaps between groups of 4, or one line break anywhere (_iban_mixed): an
+# upper-case country code and its check digits, compact, with no letter or digit before them
+_IBAN_MIXED_START = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}")
+_IBAN_COLS = re.compile("[" + re.escape("".join(sorted(_IBAN_SEPS))) + "]{1,16}")
 
 
 def iban_ok(v):
@@ -1921,6 +1925,70 @@ def _iban_loose(text, s):
 
 
 def _iban_spans(text):
+    """[(start, end)], sorted and disjoint: each IBAN of _iban_spans_strict, then each one only _iban_mixed reads (mixed
+    separators, column gaps, one line break anywhere) that overlaps none of them, so it only ever hides more."""
+    out = _iban_spans_strict(text)
+    if not _IBAN_MIXED_START.search(text):
+        return out
+    starts, ends, added, after = [s for s, _ in out], [e for _, e in out], [], 0
+    for m in _IBAN_MIXED_START.finditer(text):
+        s = m.start()
+        if s < after or text[s - 1:s].isalnum():
+            continue
+        got = _iban_mixed(text, s, False) or _iban_mixed(text, s, True)
+        if got is None or not iban_ok(got[1]):
+            continue
+        end = got[0]
+        if bisect.bisect_left(starts, end) != bisect.bisect_right(ends, s):  # it overlaps a strict IBAN: that one stays
+            continue
+        added.append((s, end))
+        after = end
+    return sorted(out + added) if added else out
+
+
+def _iban_mixed(text, s, grouped):
+    """(end, value) of an upper-case IBAN read from s with no label, or None. grouped: groups of 4 with a gap at every
+    group's end, each gap a run of up to 16 separators (_IBAN_SEPS, any mix: GB82 WEST-1234 5698.7654 32, column gaps
+    of spaces or tabs), or the one line break (_IBAN_WRAP), which may also fall inside a group. Not grouped: compact
+    but for exactly one line break, anywhere after its first four. It ends at its country's length; no letter or
+    digit glued after it, and no digit after a gap on its line. At most 34 characters, 16 per gap and 80 for the line
+    break: bounded, so linear over the starts."""
+    want = _IBAN_LENGTHS.get(text[s:s + 2])
+    if want is None:
+        return None
+    pos, n, value, wrapped, gap_seen = s + 4, 4, [text[s:s + 4]], False, False
+    while n < want:
+        if pos >= len(text):
+            return None
+        c = text[pos]
+        if c.isascii() and (c.isdigit() or c.isupper()):
+            if grouped and n % 4 == 0 and not gap_seen:
+                return None
+            value.append(c)
+            pos, n, gap_seen = pos + 1, n + 1, False
+            continue
+        m = None if wrapped else _IBAN_WRAP.match(text, pos)
+        if m:
+            pos, wrapped, gap_seen = m.end(), True, True
+            continue
+        if not grouped or n % 4 != 0:
+            return None
+        m = _IBAN_COLS.match(text, pos)
+        nxt = text[m.end():m.end() + 1] if m else ""
+        if not (nxt.isascii() and (nxt.isdigit() or nxt.isupper())):
+            return None  # a gap longer than 16, a line break after separators, or no group after it
+        pos, gap_seen = m.end(), True
+    if not grouped and not wrapped:
+        return None
+    if text[pos:pos + 1].isalnum():
+        return None
+    m = _IBAN_COLS.match(text, pos)
+    if m and text[m.end():m.end() + 1].isdigit():
+        return None
+    return pos, "".join(value)
+
+
+def _iban_spans_strict(text):
     """[(start, end)], sorted and disjoint: each IBAN in text (_iban_at) that has its country's length and passes
     mod-97 (iban_ok), with no letter or digit glued to it, in upper case. After an IBAN label (_IBAN_LABEL: up to 12
     characters before it on its line) any case, a letter may be glued to either end (IBAN: RefDE12...), and its
