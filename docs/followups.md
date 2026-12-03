@@ -62,13 +62,14 @@ Known gaps, each with what was seen. Fake data only in any example.
   (about 1 in 97 of those) is hidden as an IBAN; with tab, dot and slash separators, a dotted or slashed code of
   that shape is too, and an all-digit ID with a country prefix at that length (`NO` and 13 digits) about 1 time in
   97. Still showing: lower case or a glued letter without an `IBAN` label (its digits still a long number), mixed
-  separators, column gaps or more than one line break with no label, a blank line inside it, and countries missing
-  from the length table.
+  separators, column gaps (in its first four characters too) or more than one line break with no label, a blank
+  line inside it, and countries missing from the length table.
 - **Card security codes (decided: held, like a PIN).** A labelled CVV, CVC, CAV2, card security or card
   verification code of 3 or 4 digits is a `card-code`, a held kind: a card number with its code is enough to spend
   on the card, and no bill or statement prints one. `CID`, `CSC` and a bare security or verification code hold only
   with a card cue near (a verification code: in its own sentence), since they also name caller IDs, invoice codes,
   gate and alarm codes and sign-in codes. The cost: a gate code or a 4-digit ID after one of those labels still holds
-  its file when a card word, an expiry or a card number sits near. Still showing: a code split by spaces (`CVV: 1 2
-  3`), a table cell whose column doesn't line up with its `CVV` header, and, under a header of fewer than 3 cells,
-  two or more tokens in the label's column or a row with another number in it (docs/engine.md, Limits).
+  its file when a card word, an expiry or a card number sits near, and figures under a `CVV` header with no digit
+  on it are taken as codes (`Total    CVV` over ` 100    200` is hidden and held). Still showing: a code split by
+  spaces (`CVV: 1 2 3`), a table cell whose column doesn't line up with its `CVV` header with no card on its row,
+  and a cell under a header with a digit and under 3 cells (docs/engine.md, Limits).
