@@ -234,17 +234,27 @@ Read these before trusting it:
 - **Held kinds: secret material, never extracted.** A file with a private key, an API key, a 2FA secret or backup
   codes, a labelled password, PIN or secret, or a labelled card security code (`card-code`) is held (`scan` moves
   it to `.held/`, `extract` and `fields` refuse it); its spans show as `[SECRET]`. A card security code is 3 or 4
-  digits a few non-word characters after `CVV`, `CVV2`, `CVC`, `CVC2`, `CID`, `CSC`, `CAV2`, `security code`, `card
-  security code` or `card verification value`, `code` or `number` (an `is` or `no.` between them is fine), with no
-  digit glued to it and not the start of a decimal, a date or a dashed number (`CVV 123.45`, `CVV 12/30`, `CSC
-  123-4567` stay). `verification code` counts only with a card word (`card`, `Visa`, `credit`, `debit`, ...) within
-  60 characters, so a sign-in code stays: `Your verification code is 1234` shows, as any 2FA code sent as plain
-  digits does. It is held like a PIN because a card number with its code is enough to spend on the card, and a
-  bill or statement never prints the code; the cost, accepted, is that a 4-digit ID after a bare `CID` (a caller or
-  client ID) or a gate or alarm `security code` holds its file too. A longer `CID 123456` stays. Found after
-  redact's passes, the codes are hidden by `find_spans` and `redact` alike and counted once; a code another span
-  already hid (the start of an e-mail address) adds nothing. Not found: a code glued to its label (`CVV123`), one
-  more than a few characters after it, or one with no label.
+  digits after its label, past a few non-word characters, up to two filler words (`code`, `value`, `number`, `no.`,
+  `is`: `CVV code: 123`, `CVV number is 123`) and a bracketed note of up to 30 characters (`Security code (3 digits
+  on back): 123`), with no digit glued to it and not the start of a decimal, a date or a dashed number (`CVV
+  123.45`, `CVV 12/30`, `CSC 123-4567` stay). `CVV`, `CVV2`, `CVC`, `CVC2`, `CAV2`, `card security code` and `card
+  verification value`, `code` or `number` hold always. `CID`, `CSC` and a bare `security code` hold only with a card
+  cue within 60 characters: `card`, `cardholder`, `Visa`, `Mastercard`, `Amex`, `American Express`, `Discover card`
+  (or `Discover` beside `card` or `network`), `exp`, `expiry`, `expires` (not `expires in`), `valid thru`, `PAN`, or
+  a card number; a bracketed note naming digits or the back counts as one. So `Caller CID 5551`, `Invoice CSC 2030`
+  and `Gate security code 1234` stay. A bare `verification code` needs the cue in its own line and sentence, so a
+  sign-in code stays (`Your verification code is 1234. Add card to wallet`, `Verification code: 123 expires in 10
+  min`), as any 2FA code sent as plain digits does; bare `credit` and `debit` are no cue. In a table, a card-only
+  label with no code after it (`CVV`, `CVC`, `CAV2`, and a cued `CID` or `CSC`) is a column header: a lone 3 or 4
+  digit token on the next non-empty line whose columns overlap the label's, give or take 3, is hidden (`Name   CVV
+  Exp` over `J Doe  123   12/30`), so a quantity in the next column can be taken when the columns sit that close.
+  It is held like a PIN because a card number with its code is enough to spend on the card, and a bill or
+  statement never prints the code; the cost, accepted, is that a 4-digit ID after `CID` or a gate code after
+  `security code` holds its file when a card cue sits near. Found after redact's passes, the codes are hidden by
+  `find_spans` and `redact` alike and counted once; a code another span already hid (the start of an e-mail
+  address) adds nothing. Not found: a code glued to its label (`CVV123`), split by spaces (`CVV: 1 2 3`), more than
+  a few characters or two filler words after it, under a header column it doesn't line up with (a row whose card
+  number is wider than its header), or with no label.
 - **`fields --labels` prints label words and header names from an allowlist only.** It names the words before
   a detector hit only when they are common label words (`?` otherwise), and the mail header a hit sits in only
   when it is a standard one (`From`, `Received`, ...); any other `Word:` line shows as `other`.

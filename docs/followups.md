@@ -55,8 +55,10 @@ Known gaps, each with what was seen. Fake data only in any example.
   whose groups make a valid 3-2-4 (`Version 123.45.6789`, `Amt 123.45.6789`, `Qty 123 45 6789 pcs`) is hidden as an
   SSN and its field dropped. Still showing: mixed gaps (`531 72.4086`), column gaps, a split shape beside a bare
   number (`1 531 72 4086 2`, `ID 12345 531 72 4086`), and an unlabelled split EIN.
-- **Card security codes (decided: held, like a PIN).** A labelled CVV, CVC, CID, CSC, CAV2 or security code of
-  3 or 4 digits is a `card-code`, a held kind: a card number with its code is enough to spend on the card, and no
-  bill or statement prints one. The cost: a bare `CID 1234` (a caller or client ID) or a gate or alarm `security
-  code 1234` holds its file. `verification code` needs a card word near it, so a sign-in code stays, as plain-digit
-  2FA codes already do (docs/engine.md, Limits).
+- **Card security codes (decided: held, like a PIN).** A labelled CVV, CVC, CAV2, card security or card
+  verification code of 3 or 4 digits is a `card-code`, a held kind: a card number with its code is enough to spend
+  on the card, and no bill or statement prints one. `CID`, `CSC` and a bare security or verification code hold only
+  with a card cue near (a verification code: in its own sentence), since they also name caller IDs, invoice codes,
+  gate and alarm codes and sign-in codes. The cost: a gate code or a 4-digit ID after one of those labels still holds
+  its file when a card word, an expiry or a card number sits near. Still showing: a code split by spaces (`CVV: 1 2
+  3`), and a table cell whose column doesn't line up with its `CVV` header (docs/engine.md, Limits).
