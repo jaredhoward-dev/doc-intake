@@ -8,11 +8,14 @@ each in a context the detectors promise to hide it in (docs/engine.md, Limits). 
 1. no letter or digit of a planted value is left showing by redact, and its text never appears in the output;
 2. find_spans covers every letter and digit redact hides, its spans sorted and non-overlapping;
 3. every digit the frozen round-5 detector (tests/_detect_r5.py) hid, through find_spans or redact, stays hidden;
-4. nothing raises, and a case takes well under a second.
+4. nothing raises, and a case takes well under a second;
+5. find_spans counts what redact counts, kind by kind;
+6. a control run (Luhn-failing digit groups in the odd gaps a card may be written with) gets no span the frozen
+   round-5 detector didn't make.
 
-Every value is built at run time from a fixed seed, so nothing here is a real number. A longer run:
-DOC_INTAKE_FUZZ_CASES=5000 python3 -I -m pytest -q tests/test_detect_fuzz.py. A failure names the case index and the
-text, so `_case(index)` rebuilds it.
+Every value is built at run time from a fixed seed, so nothing here is a real number. For a longer run:
+`DOC_INTAKE_FUZZ_CASES=5000 python3 -I -m pytest -q tests/test_detect_fuzz.py` (about 7 seconds). A failure names the
+case index and its text, so `_case(index)` rebuilds it.
 """
 import os
 import random
@@ -26,6 +29,10 @@ from doc_intake import detect
 
 SEED = 20261202
 CASES = int(os.environ.get("DOC_INTAKE_FUZZ_CASES", "300"))
+# Kinds whose find_spans and redact counts differ in some generated cases, before the odd-separator card rule as
+# after it: a label-reached value (license, account) that redact's re-scans find again, and the number pieces
+# around it (docs/followups.md). Every other kind must agree exactly.
+COUNT_DRIFT = frozenset({"long-number", "drivers-license", "account"})
 SLOW = 1.0  # seconds a case may take, generous so a busy CI runner isn't flaky
 
 WORDS = ["Total", "Subtotal", "TAX", "Qty", "Item", "Store", "Thank", "you", "Cashier", "Ref", "Order", "SKU", "Paid",
@@ -128,8 +135,62 @@ ROUTING_LEFT = SAFE + ["", "ABA ", "RTN: ", "x", "12"]  # never a dash: see test
 ROUTING_RIGHT = SAFE + ["", "x", "12"]
 
 
+# Gaps a card may be written with that _CARD doesn't take (detect._odd_cards), and the plain ones it does, mixed in.
+ODD_GAPS = ["/", "_", ",", "|", " - ", " / ", "  ", "   ", "\t", "\n", "\r\n", "\n\n", " \n", "\n \n", "\u00a0",
+            "\u2010", "\u2013", "\u2014", " \u2013 ", "\u2009", " | ", ", "]
+PLAIN_GAPS = [" ", "-", "."]
+ODD_SIZES = {16: [(4, 4, 4, 4)], 15: [(4, 6, 5)], 14: [(4, 6, 4)], 19: [(4, 4, 4, 4, 3)], 13: [(4, 4, 4, 1)]}
+
+
+def _odd_grouped(rng, d):
+    """d in groups (4-4-4-4, 4-6-5, 4-6-4, 4-4-4-4-3 or 4-4-4-1, by its length) with odd gaps: one throughout, or
+    mixed (some plain), always at least one odd."""
+    sizes = rng.choice(ODD_SIZES[len(d)])
+    if rng.random() < 0.5:
+        gaps = [rng.choice(ODD_GAPS)] * (len(sizes) - 1)
+    else:
+        gaps = [rng.choice(ODD_GAPS + PLAIN_GAPS) for _ in sizes[1:]]
+        gaps[rng.randrange(len(gaps))] = rng.choice(ODD_GAPS)
+    out, pos = d[:sizes[0]], sizes[0]
+    for gap, n in zip(gaps, sizes[1:]):
+        out += gap + d[pos:pos + n]
+        pos += n
+    return out
+
+
+def _no_card_stretch(d, sizes):
+    """Whether no stretch of whole groups of d (in sizes) is a card: a control run hides nothing new."""
+    cuts = [0]
+    for n in sizes:
+        cuts.append(cuts[-1] + n)
+    return not any(detect.is_card(d[cuts[i]:cuts[j]]) for i in range(len(sizes)) for j in range(i + 1, len(sizes) + 1))
+
+
+def _odd_control(rng):
+    """A card-grouped run in odd gaps with an issuer prefix whose every stretch of whole groups fails is_card."""
+    while True:
+        prefix, n = rng.choice([i for i in ISSUERS if i[1] in ODD_SIZES])
+        d = prefix + _digits(rng, n - len(prefix))
+        text = _odd_grouped(rng, d)
+        if _no_card_stretch(d, [len(g) for g in re.findall(r"\d+", text)]):
+            return text
+
+
 def _plant(rng):
-    """(text, [(offset, length, kind)]): one planted value or chain in its context; offsets are within text."""
+    """(text, [(offset, length, kind)]): one planted value or chain in its context; offsets are within text. A
+    control run (kind "control") is no value: it must get no span the round-5 detector didn't make."""
+    r = rng.random()
+    if r < 0.07:  # a card in odd gaps (detect._odd_cards)
+        d = _card(rng)
+        while len(d) not in ODD_SIZES:
+            d = _card(rng)
+        value = _odd_grouped(rng, d)
+        left, right = rng.choice(SAFE), rng.choice(SAFE)
+        return left + value + right, [(len(left), len(value), "card")]
+    if r < 0.11:  # its control: Luhn-failing runs in the same gaps, words on each side so nothing joins the run
+        value = _odd_control(rng)
+        left, right = rng.choice(SAFE) + "Ref ", " end" + rng.choice(SAFE)
+        return left + value + right, [(len(left), len(value), "control")]
     r = rng.random()
     if r < 0.35:
         value = _ssn(rng) if rng.random() < 0.75 else _itin(rng)
@@ -240,13 +301,15 @@ def _check(index, text, plants):
     where = "case %d (seed %d): %r" % (index, SEED, text)
     t0 = time.perf_counter()
     spans = detect.find_spans(text)
-    red, _, kept = detect._redact_map(text)
+    red, counted, kept = detect._redact_map(text)
     elapsed = time.perf_counter() - t0
     kept = set(kept)
     alnum = [k for k, ch in enumerate(text) if ch.isalnum()]
 
     # 1. no planted value shows
     for s, e, kind in plants:
+        if kind == "control":
+            continue
         showing = [k for k in range(s, e) if text[k].isalnum() and k in kept]
         assert not showing, "%s: %s %r shows in %r" % (where, kind, text[s:e], red)
         assert text[s:e] not in red, "%s: %s %r in %r" % (where, kind, text[s:e], red)
@@ -264,6 +327,18 @@ def _check(index, text, plants):
     assert all(cov[k] for k in digits if old_cov[k]), ("find_spans hides less than round 5", where)
     old_kept = _frozen_redact_kept(text)
     assert all(k in old_kept for k in digits if k in kept), ("redact hides less than round 5", where, red)
+
+    # 5. the counts agree: find_spans counts what redact counts, as the scan tests check case by case, except the
+    # kinds whose counts are known to differ (COUNT_DRIFT)
+    got = detect.counts(spans)
+    differ = {k for k in set(got) | set(counted) if got.get(k, 0) != counted.get(k, 0)} - COUNT_DRIFT
+    assert not differ, ("counts differ", where, got, counted)
+
+    # 6. a control run (Luhn-failing, card-grouped in odd gaps) gets nothing the round-5 detector didn't hide
+    for s, e, kind in plants:
+        if kind == "control":
+            extra = [k for k in range(s, e) if text[k].isdigit() and cov[k] and not old_cov[k] and k in old_kept]
+            assert not extra, ("control run hidden beyond round 5", where, text[s:e], red)
 
     # 4. quick
     assert elapsed < SLOW, ("slow: %.2fs" % elapsed, where)
@@ -290,7 +365,9 @@ def test_cases_plant_what_they_say():
         text, plants = _case(index)
         for s, e, kind in plants:
             v = text[s:e]
-            if kind in ("ssn", "itin"):
+            if kind == "control":
+                assert re.search(r"\d{4}\D", v) and not detect.is_card(re.sub(r"\D", "", v)), (index, v)
+            elif kind in ("ssn", "itin"):
                 assert re.fullmatch(r"\d{3}-\d{2}-\d{4}", v) and detect.ssn_kind(*v.split("-")) == kind, (index, v)
             elif kind == "card":
                 assert detect.is_card(re.sub(r"\D", "", v)), (index, v)
