@@ -60,8 +60,10 @@ Known gaps, each with what was seen. Fake data only in any example.
   span hides it whole: `password: GB82...` counts `password 1, iban 1`). The cost: an upper-case
   code that starts with a country code and 2 digits, has that country's exact length and passes mod-97 by chance
   (about 1 in 97 of those) is hidden as an IBAN; with tab, dot and slash separators, a dotted or slashed code of
-  that shape is too. Still showing: lower case or a glued letter without an `IBAN` label (its digits still a long
-  number), mixed separators, column gaps, more than one line break, and countries missing from the length table.
+  that shape is too, and an all-digit ID with a country prefix at that length (`NO` and 13 digits) about 1 time in
+  97. Still showing: lower case or a glued letter without an `IBAN` label (its digits still a long number), mixed
+  separators, column gaps or more than one line break with no label, a blank line inside it, and countries missing
+  from the length table.
 - **Card security codes (decided: held, like a PIN).** A labelled CVV, CVC, CAV2, card security or card
   verification code of 3 or 4 digits is a `card-code`, a held kind: a card number with its code is enough to spend
   on the card, and no bill or statement prints one. `CID`, `CSC` and a bare security or verification code hold only
