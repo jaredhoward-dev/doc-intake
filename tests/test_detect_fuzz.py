@@ -3,7 +3,8 @@
 Each case is receipt-like filler (words, amounts, dates, dashes, digit runs, punctuation, newlines) with fake values
 planted in it: valid SSN and ITIN shapes (alone, fused onto digits, dash-touched, chained, or split by a space, dot,
 slash or spaced dash), Luhn-valid card numbers with issuer prefixes (plain or grouped, some with a labelled security
-code after them), routing numbers that pass the ABA checksum (a dash may touch them, some with an IBAN that passes
+code after them), card security codes in tables under their column's label (a pipe table, a header with a page
+number, a two-cell header), routing numbers that pass the ABA checksum (a dash may touch them, some with an IBAN that passes
 mod-97 after them, compact or grouped, hidden as one [IBAN]), e-mail addresses and phone numbers, each in a
 context the detectors promise to hide it in (docs/engine.md, Limits). For every case:
 
@@ -317,6 +318,43 @@ def _plant(rng):
     return left + value + right, [(len(left), len(value), "phone")]
 
 
+TABLE_LABELS = ["CVV", "CVV2", "CVC", "CVC2", "CAV2", "cvv"]
+TABLE_HEADS = ["Name", "Cardholder", "Exp", "Expiry", "Type", "Holder name"]
+TABLE_NAMES = ["J Doe", "A Smith", "Visa", "MC", "Amex", "Lee"]
+
+
+def _table(rng):
+    """(piece, [(offset, length, "card-code")]): a card security code in a table under its column's label: a pipe
+    table (with or without a rule line), a spaced header with a page number in it, or a two-cell header over a
+    two-cell row whose other cell has no digit. Columns are padded so the code sits under its label."""
+    shape = rng.choice(("pipe", "page", "two"))
+    label, code = rng.choice(TABLE_LABELS), _digits(rng, rng.choice((3, 4)))
+    if shape == "two":
+        heads, row = [rng.choice(TABLE_HEADS)], [rng.choice(TABLE_NAMES)]
+    else:
+        heads = rng.sample(TABLE_HEADS, 2)
+        row = [rng.choice(TABLE_NAMES), "12/30"]
+    at = rng.randint(0, len(heads))
+    heads.insert(at, label)
+    row.insert(at, code)
+    widths = [max(len(h), len(r)) for h, r in zip(heads, row)]
+    sep = " " * rng.randint(2, 4)
+    if shape == "pipe":
+        def line(cells):
+            return "| " + " | ".join(c.ljust(w) for c, w in zip(cells, widths)) + " |"
+        rule = ("|" + "|".join("-" * (w + 2) for w in widths) + "|\n") if rng.random() < 0.5 else ""
+        head, body = line(heads) + "\n" + rule, line(row)
+        offset = len(head) + 2 + sum(w + 3 for w in widths[:at])
+    else:
+        head = sep.join(c.ljust(w) for c, w in zip(heads, widths)).rstrip()
+        if shape == "page":
+            head += sep + "Page %d" % rng.randint(1, 9)
+        head += "\n"
+        body = sep.join(c.ljust(w) for c, w in zip(row, widths)).rstrip()
+        offset = len(head) + sum(w + len(sep) for w in widths[:at])
+    return head + body, [(offset, len(code), "card-code")]
+
+
 def _case(index):
     """(text, plants) for case index: plants are [(start, end, kind)] in text."""
     rng = random.Random(SEED * 1_000_003 + index)
@@ -327,6 +365,12 @@ def _case(index):
         piece, found = _plant(rng)
         base = len(text)
         text += piece
+        plants += [(base + o, base + o + n, k) for o, n, k in found]
+    trng = random.Random(SEED * 7_000_003 + index)  # its own stream, so every other part of the case stays as it was
+    if trng.random() < 0.2:  # a card security code in a table, on lines of its own
+        piece, found = _table(trng)
+        base = len(text) + 1
+        text += "\n" + piece + "\n"
         plants += [(base + o, base + o + n, k) for o, n, k in found]
     for _ in range(rng.randint(0, 6)):
         text += _filler(rng)

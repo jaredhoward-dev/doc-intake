@@ -1721,6 +1721,20 @@ def test_two_labelled_values_survive_the_re_scan(text, want):
     ("Name   Card CVV   Exp\nJ Doe  123        12/30", "Name   Card CVV   Exp\nJ Doe  [SECRET]        12/30",
      {"card-code": 1}),
     ("Name   CVV   Exp\nJ Doe  123 456  12/30", "Name   CVV   Exp\nJ Doe  [SECRET] [SECRET]  12/30", {"card-code": 2}),
+    # a pipe table, a rule line, a page number in the header, two cells, single spaces, a card on the row
+    ("| Name | CVV | Exp |\n| J Doe | 123 | 12/30 |", "| Name | CVV | Exp |\n| J Doe | [SECRET] | 12/30 |",
+     {"card-code": 1}),
+    ("| Name | CVV | Exp |\n|------|-----|-----|\n| J Doe | 123 | 12/30 |",
+     "| Name | CVV | Exp |\n|------|-----|-----|\n| J Doe | [SECRET] | 12/30 |", {"card-code": 1}),
+    ("Name   CVV   Exp     Page 2\nJ Doe  123   12/30", "Name   CVV   Exp     Page 2\nJ Doe  [SECRET]   12/30",
+     {"card-code": 1}),
+    ("Name   CVV   Exp 2\nJ Doe  123   12/30", "Name   CVV   Exp 2\nJ Doe  [SECRET]   12/30", {"card-code": 1}),
+    ("Visa    CVV\nVisa    123", "Visa    CVV\nVisa    [SECRET]", {"card-code": 1}),
+    ("Cardholder   CVV\nJ Doe   123", "Cardholder   CVV\nJ Doe   [SECRET]", {"card-code": 1}),
+    ("Visa    CVV\n\n  x    123", "Visa    CVV\n\n  x    [SECRET]", {"card-code": 1}),
+    ("Visa    CVV\n123   12/30", "Visa    CVV\n[SECRET]   12/30", {"card-code": 1}),
+    ("Name CVV Exp\nJ Doe 123 12/30", "Name CVV Exp\nJ Doe [SECRET] 12/30", {"card-code": 1}),
+    (f"Card  CVV\n{CARD}   123", "Card  CVV\n[CARD-last4:1111]   [SECRET]", {"card": 1, "card-code": 1}),
     ("verification code 1234 for your credit card", "verification code [SECRET] for your credit card",
      {"card-code": 1}),
     ("CAV2 123", "CAV2 [SECRET]", {"card-code": 1}),
@@ -1762,12 +1776,16 @@ def test_labelled_card_security_code_is_hidden_and_held(text, want, counted):
     "Your card. Verification code 123",
     "CVV: 1 2 3",  # digits split by spaces: a documented gap
     "Name   CVV\nJ Doe  x          123",  # a cell outside the label's columns
-    # a label's line that doesn't read as a header row: prose, a digit on it, or under three cells
+    # a label's line that isn't a header for the figures below it: prose with a digit, single spaces over two or more
+    # tokens, two cells over another number, cells too short to be a code, a pipe table's row holding the word
     "Total CVV 5 items\n 100  200",
-    "Name CVV Exp\nJ Doe 123 456 789",  # single spaces: one cell
-    "Name   CVV   Exp 2\nJ Doe  123   12/30",
-    "Visa    CVV\n\n  x    123",
+    "Name CVV Exp\nJ Doe 123 456 789",
     "Please enter your CVV below\n  x  123",
+    "Please enter your CVV below",
+    "Item   CVV\nwidget   12   9",
+    "| Item | Qty | Price |\n| CVV cable | 123 | 4.99 |",
+    "Total    CVV\n 100    200",
+    "Total    CVV\n 100    $2.00",
 ])
 def test_card_security_code_false_positives_stay(text):
     red, c = detect.redact(text)
