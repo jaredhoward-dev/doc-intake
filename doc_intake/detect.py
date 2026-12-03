@@ -721,7 +721,7 @@ def _digitless(kind, s, e, text, quiet, overlong, in_ssn):
     for m in _SSN_INSIDE.finditer(text, lo, hi):  # a valid ddd-dd-dddd shape the span holds or runs into
         if m.start() < e and s < m.end() and not text[m.end():m.end() + 1].isdigit() and ssn_kind(*m.groups()):
             return True
-    if any(a < e and s < z for a, z, _ in _split_links(text, max(0, s - 60), hi, False)):
+    if any(a < e and s < z for a, z, _ in _split_links(text, max(0, s - 60), hi, window=True)):
         return True  # a split SSN, a labelled EIN or a dash-touched routing number the span holds or runs into
     if kind != "card":
         return False
@@ -1032,36 +1032,70 @@ _SPLIT_NINE = re.compile(r"(?<!\d)\d{9}(?!\d)")
 _SPLIT_TOUCH = ("", " ", ".", "/", "-", " - ")
 
 
-def _split_touched(text, s, e):
-    """Whether a digit, or a digit group across a single space, dot, slash or dash (spaced or not), touches text[s:e]
-    on either side: the value would be cut out of a longer run (1 531 72 4086 2, a phone number, a table row)."""
+def _bare_token(text, k, step):
+    """Whether the token holding the digit text[k], read from k away from the value (step -1: leftwards) up to
+    whitespace or the text's edge, is digits only: a bare number (12, 4086), not a date, time or dashed ID."""
+    while 0 <= k < len(text) and not text[k].isspace():
+        if not text[k].isdigit():
+            return False
+        k += step
+    return True
+
+
+def _split_touched(text, s, e, hidden):
+    """Whether text[s:e] would be cut out of a longer run (1 531 72 4086 2, a table row): a digit glued to it, or a
+    bare digit token (_bare_token) across a single space, dot, slash or dash (spaced or not) whose touching digit
+    no other value hides (hidden(position) False). A neighbour hidden as a license, card, account or another split
+    SSN, or a token holding other characters (2030-01-05, 12:34:56, 531-72-4087), doesn't block it."""
     for gap in _SPLIT_TOUCH:
         k = s - len(gap) - 1
-        if k >= 0 and text[k].isdigit() and text[k + 1:s] == gap:
+        if k >= 0 and text[k].isdigit() and text[k + 1:s] == gap and (
+                not gap or (_bare_token(text, k, -1) and not hidden(k))):
             return True
         k = e + len(gap)
-        if k < len(text) and text[k].isdigit() and text[e:k] == gap:
+        if k < len(text) and text[k].isdigit() and text[e:k] == gap and (
+                not gap or (_bare_token(text, k, 1) and not hidden(k))):
             return True
     return False
 
 
-def _split_links(text, lo=0, hi=None, headers=True):
+_SPLIT_HIDDEN = [None, None]  # (text, _Spans): the last text's hidden spans, kept for the repeated _shape_links calls
+
+
+def _split_hidden(text, cands):
+    """hidden(position) for _split_touched: whether the round-5 spans, an odd-separator card (_odd_cards) or another
+    split candidate (cands: [(start, end, kind)], sorted, not overlapping) hides it. The scans run once per text, and
+    only when asked."""
+    spans, others = None, _Spans((a, z) for a, z, _ in cands)
+
+    def hidden(k):
+        nonlocal spans
+        if spans is None:
+            if _SPLIT_HIDDEN[0] is text:
+                spans = _SPLIT_HIDDEN[1]
+            else:
+                taken = [(a, z) for a, z, _, _ in _base_find_spans(text)]
+                taken += [(a, z) for a, z, _, _ in _odd_cards(text)]
+                spans = _Spans((a, z) for a, z, _ in _union([(a, z, "long-number") for a, z in taken]))
+                _SPLIT_HIDDEN[:] = [text, spans]
+        return bool(spans.overlapping(k, k + 1) or others.overlapping(k, k + 1))
+    return hidden
+
+
+def _split_links(text, lo=0, hi=None, window=False):
     """Sorted [(start, end, kind)] of values written in gaps the round-5 scan doesn't take, as ssn, itin, ein or
     routing, found in text[lo:hi] (the gaps and labels read from the whole text): a valid 3-2-4 SSN or ITIN split by a
-    single space, dot or slash or by a spaced dash, the same in both gaps, that no digit or digit group touches
-    (_split_touched); a 2-7 EIN split by a space or a dot after an EIN, employer ID or federal tax ID label; and a
-    9-digit run passing the ABA checksum that a dash touches with no digit glued to it (ABA-111111118, 111111118-22),
-    outside the mail transport headers, as _NINE's (headers False: inside them too, for a window's quick check, which
-    would otherwise read the whole text's headers once per call). Hidden as lone shapes are (_shape_links)."""
+    single space, dot or slash or by a spaced dash, the same in both gaps, that no bare digit group showing touches
+    (_split_touched; a window's quick check, for a tag's digits, lets no bare neighbour block it); a 2-7 EIN split by
+    a space or a dot after an EIN, employer ID or federal tax ID label, the same way; and a 9-digit run passing the ABA checksum that a dash touches with no digit glued to it (ABA-111111118, 111111118-22),
+    outside the mail transport headers, as _NINE's (in a window's quick check inside them too: each call would
+    otherwise read the whole text's headers). Hidden as lone shapes are (_shape_links)."""
     hi = len(text) if hi is None else hi
-    out = []
-    for m in _SPLIT_SSN.finditer(text, lo, hi):
-        k = ssn_kind(m.group(1), m.group(3), m.group(4))
-        if k and not _split_touched(text, m.start(), m.end()):
-            out.append((m.start(), m.end(), k))
-    for m in _SPLIT_EIN.finditer(text, lo, hi):
-        if not _split_touched(text, m.start(1), m.end(2)):
-            out.append((m.start(1), m.end(2), "ein"))
+    ssns = [(m.start(), m.end(), k) for m in _SPLIT_SSN.finditer(text, lo, hi)
+            for k in (ssn_kind(m.group(1), m.group(3), m.group(4)),) if k]
+    eins = [(m.start(1), m.end(2), "ein") for m in _SPLIT_EIN.finditer(text, lo, hi)]
+    hidden = (lambda k: True) if window else _split_hidden(text, ssns + eins)
+    out = [(s, e, k) for s, e, k in ssns + eins if not _split_touched(text, s, e, hidden)]
     transport = None
     for m in _SPLIT_NINE.finditer(text, lo, hi):
         s, e = m.span()
@@ -1069,7 +1103,7 @@ def _split_links(text, lo=0, hi=None, headers=True):
         if not dashed or (s and text[s - 1].isdigit()) or text[e:e + 1].isdigit() or not aba_ok(m.group(0)):
             continue
         if transport is None:
-            transport = transport_header_spans(text) if headers else []
+            transport = [] if window else transport_header_spans(text)
         if not any(a <= s < z for a, z in transport):
             out.append((s, e, "routing"))
     return sorted(out)

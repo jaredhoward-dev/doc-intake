@@ -244,3 +244,18 @@ def test_many_split_ssns_eins_and_dash_touched_routing_numbers_are_fast():
     spans, took = _timed(detect.find_spans, page)
     assert detect.counts(spans) == c
     assert took < BOUND_S, f"find_spans took {took:.1f}s"
+
+
+def test_many_split_ssns_beside_bare_numbers_are_fast():
+    # 10k lines of a split SSN beside a bare number (it stays) and beside a license value (it is hidden): whether a
+    # neighbour is hidden is read off one scan of the page, not one per shape (measured near 1.8 s for redact and
+    # 1.2 s for find_spans; a scan per shape would be quadratic)
+    n = 10000
+    a, g, s = "531", "72", "4086"  # made up, built at run time
+    page = "\n".join(f"Row 12 {a} {g} {s} x DL 1234567 {a}.{g}.{s} end INV-{i}" for i in range(n))
+    (red, c), took = _timed(detect.redact, page)
+    assert c == {"ssn": n, "drivers-license": n}, c
+    assert took < 2 * BOUND_S, f"redact took {took:.1f}s"
+    spans, took = _timed(detect.find_spans, page)
+    assert detect.counts(spans) == c
+    assert took < BOUND_S, f"find_spans took {took:.1f}s"
