@@ -231,6 +231,20 @@ Read these before trusting it:
   is hidden as a card (`Qty  4201  2033  5179  2931`, see [followups.md](followups.md)). Not found: dotted Luhn-failing runs under 15 digits. Names
   are not detected at all. Other layouts, other countries' formats and numbers broken up by OCR errors slip
   through.
+- **Held kinds: secret material, never extracted.** A file with a private key, an API key, a 2FA secret or backup
+  codes, a labelled password, PIN or secret, or a labelled card security code (`card-code`) is held (`scan` moves
+  it to `.held/`, `extract` and `fields` refuse it); its spans show as `[SECRET]`. A card security code is 3 or 4
+  digits a few non-word characters after `CVV`, `CVV2`, `CVC`, `CVC2`, `CID`, `CSC`, `CAV2`, `security code`, `card
+  security code` or `card verification value`, `code` or `number` (an `is` or `no.` between them is fine), with no
+  digit glued to it and not the start of a decimal, a date or a dashed number (`CVV 123.45`, `CVV 12/30`, `CSC
+  123-4567` stay). `verification code` counts only with a card word (`card`, `Visa`, `credit`, `debit`, ...) within
+  60 characters, so a sign-in code stays: `Your verification code is 1234` shows, as any 2FA code sent as plain
+  digits does. It is held like a PIN because a card number with its code is enough to spend on the card, and a
+  bill or statement never prints the code; the cost, accepted, is that a 4-digit ID after a bare `CID` (a caller or
+  client ID) or a gate or alarm `security code` holds its file too. A longer `CID 123456` stays. Found after
+  redact's passes, the codes are hidden by `find_spans` and `redact` alike and counted once; a code another span
+  already hid (the start of an e-mail address) adds nothing. Not found: a code glued to its label (`CVV123`), one
+  more than a few characters after it, or one with no label.
 - **`fields --labels` prints label words and header names from an allowlist only.** It names the words before
   a detector hit only when they are common label words (`?` otherwise), and the mail header a hit sits in only
   when it is a standard one (`From`, `Received`, ...); any other `Word:` line shows as `other`.

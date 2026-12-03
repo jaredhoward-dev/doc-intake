@@ -17,7 +17,7 @@ import re
 from collections import Counter
 
 # Kinds that make a file secret material: it is held, never extracted.
-HOLD_KINDS = ("private-key", "api-key", "2fa", "password", "pin", "secret")
+HOLD_KINDS = ("private-key", "api-key", "2fa", "password", "pin", "card-code", "secret")
 
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
 DATE_PAT = (r"(?:\d{1,2}[/-]\d{1,2}[/-](?:\d{4}|\d{2})|\d{4}-\d{1,2}-\d{1,2}"
@@ -33,6 +33,13 @@ _OTP = re.compile(r"otpauth(?:-migration)?://\S+|(?i:\b(?:backup|recovery)\s+cod
 _PASSWORD = re.compile(r"(?i:\b(?:password|passwd|passcode|pass\s?phrase|pwd)\b)\s*[:=]\s*"
                        r"(?=[^\s_]*[A-Za-z0-9])[^\s_]\S{3,}")
 _PIN = re.compile(r"\b(?:PIN|Pin|pin)(?:\s*(?:code|number|#))?\s*(?:is\s+)?[:=#]?\s*\d{4,8}\b")
+# A card security code (CVV, CVC, CID, ...): 3 or 4 digits a few non-word characters after its label, no digit glued
+# to them and not the start of a decimal, a date or a dashed number. "verification code" counts only with a card
+# word near it (_card_codes), so a sign-in code stays the 2FA detectors' business. Added after redact's passes.
+_CARD_CODE = re.compile(r"(?i:\b(?:(cvv2?|cvc2?|cid|csc|cav2|(?:card\s+)?security\s+code"
+                        r"|card\s+verification\s+(?:value|code|number))|(verification\s+code))\b)"
+                        r"[^\w]{0,4}(?:(?i:is|no|number)[^\w]{1,3})?(\d{3,4})(?!\d)(?![.,/-]\d)")
+_CARD_WORD = re.compile(r"(?i:\b(?:card|visa|mastercard|amex|american\s+express|discover|debit|credit)\b)")
 _SECRET = re.compile(r"(?i:\b(?:secret(?:\s+key)?|client\s+secret|api[\s_-]?key|access[\s_-]?key"
                      r"|auth(?:entication)?\s+token|token|recovery\s+key|seed\s+phrase)\b)\s*[:=]\s*\S{8,}")
 
@@ -374,9 +381,9 @@ def aba_ok(d):
 
 
 # Priority: when two spans overlap, the earlier kind in this list wins.
-PRIORITY = ["private-key", "api-key", "2fa", "password", "pin", "secret", "ssn", "itin", "card", "medicare",
-            "passport", "vin", "ein", "routing", "account", "contract-id", "dob", "drivers-license", "member-id",
-            "employee-id", "email", "phone", "address", "long-number"]
+PRIORITY = ["private-key", "api-key", "2fa", "password", "pin", "card-code", "secret", "ssn", "itin", "card",
+            "medicare", "passport", "vin", "ein", "routing", "account", "contract-id", "dob", "drivers-license",
+            "member-id", "employee-id", "email", "phone", "address", "long-number"]
 
 TAGS = {"ssn": "[SSN]", "itin": "[ITIN]", "routing": "[ROUTING]", "dob": "[DOB]", "medicare": "[MEDICARE-ID]",
         "passport": "[PASSPORT]", "drivers-license": "[DRIVERS-LICENSE]", "member-id": "[MEMBER-ID]",
@@ -908,8 +915,9 @@ def find_spans(text):
     the first shape and its dash, and the second shape, after a dash, is no SSN until that dash is gone). Last, each
     shape of a dash-joined chain that holds a valid one, hidden whole (_chained), as redact hides it: each of its
     passes reaches one link further, so past its pass cap the rest of a longer chain would show. Then each card written
-    with a separator the round-5 scan doesn't take (_odd_cards), hidden as redact hides it (_with_odd_cards). Last,
-    the rest of an e-mail address a higher-priority span cut into (_email_rest)."""
+    with a separator the round-5 scan doesn't take (_odd_cards), hidden as redact hides it (_with_odd_cards). Then
+    the rest of an e-mail address a higher-priority span cut into (_email_rest). Last, each labelled card security
+    code still showing (_code_rest), as a held card-code."""
     ctx = _context(text)
     later = _rescans(text, ctx[0])
     spans = _rescanned(text, _first_spans(text, ctx), later)
@@ -917,11 +925,19 @@ def find_spans(text):
     covered = _Spans((s, e) for s, e, _, _ in spans)
     emailed = _Spans((s, e) for s, e, k, _ in spans if k == "email")
     rest = _email_rest(text, lambda k: not covered.overlapping(k, k + 1), lambda k: bool(emailed.overlapping(k, k + 1)))
-    if not rest:
+    if rest:
+        first = next((a, z) for a, z, c in rest)
+        spans = sorted(spans + [(a, z, "email", TAGS["email"] if c else _Piece(TAGS["email"], first, False))
+                                for a, z, c in rest])
+        covered = _Spans((s, e) for s, e, _, _ in spans)
+    codes = _code_rest(text, lambda k: not covered.overlapping(k, k + 1))
+    if not codes:
         return spans
-    first = next((a, z) for a, z, c in rest)
-    return sorted(spans + [(a, z, "email", TAGS["email"] if c else _Piece(TAGS["email"], first, False))
-                           for a, z, c in rest])
+    out, first = [], None
+    for a, z, c in codes:
+        first = (a, z) if c else first
+        out.append((a, z, "card-code", _tag("card-code") if c else _Piece(_tag("card-code"), first, False)))
+    return sorted(spans + out)
 
 
 def _with_odd_cards(text, spans, glued):
@@ -1486,12 +1502,16 @@ def _redact_map(text, max_passes=3):
     # last, the rest of an e-mail address a higher-priority span cut into (_email_rest), as find_spans hides it
     emailed = {o for s, e, k, _ in list(ctx0[0] if ctx0 else ()) + list(added) if k == "email" for o in range(s, e)}
     rest = _email_rest(text, kept_at.__contains__, emailed.__contains__)
-    if rest:
+    # and each labelled card security code still showing (_code_rest), as find_spans hides it
+    in_rest = {o for a, z, _ in rest for o in range(a, z)}
+    codes = _code_rest(text, lambda o: o in kept_at and o not in in_rest)
+    if rest or codes:
         drop, tag_at = set(), {}
-        for a, z, counted in rest:
-            total["email"] += counted
-            drop.update(kept_at[o] for o in range(a, z))
-            tag_at[kept_at[a]] = TAGS["email"]
+        for kind, tag, found in (("email", TAGS["email"], rest), ("card-code", _tag("card-code"), codes)):
+            for a, z, counted in found:
+                total[kind] += counted
+                drop.update(kept_at[o] for o in range(a, z))
+                tag_at[kept_at[a]] = tag
         out = [tag_at.get(j, c) for j, c in enumerate(out) if j in tag_at or j not in drop]
         kept = [o for o in kept if kept_at[o] not in drop]
     return "".join(out), dict(total), kept
@@ -1519,6 +1539,35 @@ def _email_rest(text, shows, emailed):
             k = j
     return out
 
+
+def _card_codes(text):
+    """[(start, end)]: each labelled card security code (_CARD_CODE), its 3 or 4 digits; after "verification code"
+    only with a card word (_CARD_WORD) within 60 characters either side."""
+    out = []
+    for m in _CARD_CODE.finditer(text):
+        if m.group(2) and not _CARD_WORD.search(text, max(0, m.start() - 60), min(len(text), m.end() + 60)):
+            continue
+        out.append((m.start(3), m.end(3)))
+    return out
+
+
+def _code_rest(text, shows):
+    """[(start, end, counted)]: the digits of each card security code (_card_codes) left showing (shows(position)),
+    hidden as a card-code, which is held; each code counts once, on its first stretch. A code another span hid whole
+    (an e-mail address's local part) adds nothing."""
+    out = []
+    for cs, ce in _card_codes(text):
+        counted, k = False, cs
+        while k < ce:
+            if not shows(k):
+                k += 1
+                continue
+            j = k
+            while j < ce and shows(j):
+                j += 1
+            out.append((k, j, not counted))
+            counted, k = True, j
+    return out
 
 
 def fmt_counts(c):

@@ -1683,3 +1683,61 @@ def test_a_split_ssn_beside_a_hidden_value_or_a_date_is_hidden(text, want, count
 def test_two_labelled_values_survive_the_re_scan(text, want):
     # redact's re-scans of its own output must not merge, drop or recount two distinct labelled values
     _split_hidden_and_agree(text, want)
+
+
+# ---------------------------------------------------------------- card security codes (held, like a PIN)
+@pytest.mark.parametrize("text, want, counted", [
+    ("CVV: 123", "CVV: [SECRET]", {"card-code": 1}),
+    ("cvv 123", "cvv [SECRET]", {"card-code": 1}),
+    ("CVC2: 456", "CVC2: [SECRET]", {"card-code": 1}),
+    ("CID 1234", "CID [SECRET]", {"card-code": 1}),
+    ("Security code 1234", "Security code [SECRET]", {"card-code": 1}),
+    ("Card security code: 123", "Card security code: [SECRET]", {"card-code": 1}),
+    ("CSC 123", "CSC [SECRET]", {"card-code": 1}),
+    ("CAV2 123", "CAV2 [SECRET]", {"card-code": 1}),
+    ("CVV2/CVC2 123", "CVV2/CVC2 [SECRET]", {"card-code": 1}),
+    ("Card verification value: 1234", "Card verification value: [SECRET]", {"card-code": 1}),
+    ("CVV is 123.", "CVV is [SECRET].", {"card-code": 1}),
+    ("CVV\n123", "CVV\n[SECRET]", {"card-code": 1}),
+    ("Visa verification code 123", "Visa verification code [SECRET]", {"card-code": 1}),
+    (f"Card {CARD_SPACED} exp 12/30 cvv 123", "Card [CARD-last4:1111] exp 12/30 cvv [SECRET]",
+     {"card": 1, "card-code": 1}),
+    (f"Card {CARD} CVV 123, CVC 1234", "Card [CARD-last4:1111] CVV [SECRET], CVC [SECRET]",
+     {"card": 1, "card-code": 2}),
+    ("PIN 1234 CVV 123", "[SECRET] CVV [SECRET]", {"pin": 1, "card-code": 1}),
+])
+def test_labelled_card_security_code_is_hidden_and_held(text, want, counted):
+    red, c = detect.redact(text)
+    assert red == want, red
+    assert c == counted == detect.counts(detect.find_spans(text)), (c, counted)
+    assert detect.has_credentials(c)
+
+
+@pytest.mark.parametrize("text", [
+    "Your verification code is 1234",  # a sign-in code with no card word near: not a card code
+    "Sign-in verification code: 482913",
+    "CID 123456",  # a customer ID: more than 4 digits
+    "CID 12",
+    "Acid 123", "CIDR 123", "Ascvv 123",  # the label inside a word
+    "CVV123",  # glued to the label
+    "CVV 123.45", "CVV 12/30", "CSC 123-4567", "CVV 1,234",  # a decimal, a date, a dashed number, a thousands figure
+    "Security 1234", "Verification 123",
+])
+def test_card_security_code_false_positives_stay(text):
+    red, c = detect.redact(text)
+    assert "card-code" not in c and "card-code" not in detect.counts(detect.find_spans(text)), (text, c)
+
+
+def test_card_security_code_inside_another_span_is_not_counted_twice():
+    # the code's digits start an e-mail address: hidden as the address, counted once, not held
+    text = "cvv 123@example.com"
+    red, c = detect.redact(text)
+    assert red == "cvv [EMAIL]" and c == {"email": 1} == detect.counts(detect.find_spans(text))
+
+
+def test_scan_holds_a_card_with_its_security_code(rec, capsys):
+    drop(rec, "card.txt", f"Card {CARD_SPACED} exp 12/30 cvv 123\n")
+    assert run(["scan"]) == 0
+    out = capsys.readouterr().out
+    assert "HELD card.txt" in out and "card-code 1" in out and "cvv 123" not in out
+    assert (rec / INBOX / ".held" / "card.txt").exists()
