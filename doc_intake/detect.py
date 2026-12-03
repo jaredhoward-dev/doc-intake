@@ -721,6 +721,8 @@ def _digitless(kind, s, e, text, quiet, overlong, in_ssn):
     for m in _SSN_INSIDE.finditer(text, lo, hi):  # a valid ddd-dd-dddd shape the span holds or runs into
         if m.start() < e and s < m.end() and not text[m.end():m.end() + 1].isdigit() and ssn_kind(*m.groups()):
             return True
+    if any(a < e and s < z for a, z, _ in _split_links(text, max(0, s - 60), hi, False)):
+        return True  # a split SSN, a labelled EIN or a dash-touched routing number the span holds or runs into
     if kind != "card":
         return False
     if quiet.overlapping(s, e):
@@ -908,8 +910,9 @@ def find_spans(text):
     passes reaches one link further, so past its pass cap the rest of a longer chain would show. Then each card written
     with a separator the round-5 scan doesn't take (_odd_cards), hidden as redact hides it (_with_odd_cards)."""
     ctx = _context(text)
-    spans = _rescanned(text, _first_spans(text, ctx), _rescans(text, ctx[0]))
-    return _with_odd_cards(text, _chained(text, spans, ctx[1]), ctx[1] + _shape_links(text))
+    later = _rescans(text, ctx[0])
+    spans = _rescanned(text, _first_spans(text, ctx), later)
+    return _with_odd_cards(text, _chained(text, spans, ctx[1], later), ctx[1] + _shape_links(text))
 
 
 def _with_odd_cards(text, spans, glued):
@@ -1002,18 +1005,77 @@ def _chain_links(text):
 
 
 def _shape_links(text):
-    """Sorted [(start, end, kind)]: the links of every chain (_chain_links) and every lone valid shape (_lone_ssns),
-    each once (a valid chain link is a lone shape too)."""
-    return sorted(set(_chain_links(text)) | set(_lone_ssns(text)))
+    """Sorted [(start, end, kind)]: the links of every chain (_chain_links), every lone valid shape (_lone_ssns) and
+    every split SSN, labelled EIN and dash-touched routing number (_split_links), each once (a valid chain link is a
+    lone shape too)."""
+    return sorted(set(_chain_links(text)) | set(_lone_ssns(text)) | set(_split_links(text)))
 
 
-def _chained(text, spans, glued):
+# A 3-2-4 shape split by a single space, dot or slash, or a spaced dash, the same in both gaps (531 72 4086,
+# 531.72.4086, 531/72/4086, 531 - 72 - 4086); an EIN's 2-7 split by a space or a dot after an EIN label; a 9-digit run.
+_SPLIT_SSN = re.compile(r"(?<!\d)(\d{3})( - |[ ./])(\d{2})\2(\d{4})(?!\d)")
+_SPLIT_EIN = re.compile(r"(?i:\b(?:f?ein|employer\s+identification(?:\s+(?:number|no\.?|#))?"
+                        r"|employer\s+id(?:\s+(?:number|no\.?|#))?"
+                        r"|fed(?:eral|\.)?\s*(?:tax|employer)\s*id(?:entification)?(?:\s+(?:number|no\.?|#))?))"
+                        r"\W{0,6}?(?<!\d)(\d{2})[ .](\d{7})(?!\d)")
+_SPLIT_NINE = re.compile(r"(?<!\d)\d{9}(?!\d)")
+# a digit group touching a value: right beside it, or across one of the gaps a split shape is written with
+_SPLIT_TOUCH = ("", " ", ".", "/", "-", " - ")
+
+
+def _split_touched(text, s, e):
+    """Whether a digit, or a digit group across a single space, dot, slash or dash (spaced or not), touches text[s:e]
+    on either side: the value would be cut out of a longer run (1 531 72 4086 2, a phone number, a table row)."""
+    for gap in _SPLIT_TOUCH:
+        k = s - len(gap) - 1
+        if k >= 0 and text[k].isdigit() and text[k + 1:s] == gap:
+            return True
+        k = e + len(gap)
+        if k < len(text) and text[k].isdigit() and text[e:k] == gap:
+            return True
+    return False
+
+
+def _split_links(text, lo=0, hi=None, headers=True):
+    """Sorted [(start, end, kind)] of values written in gaps the round-5 scan doesn't take, as ssn, itin, ein or
+    routing, found in text[lo:hi] (the gaps and labels read from the whole text): a valid 3-2-4 SSN or ITIN split by a
+    single space, dot or slash or by a spaced dash, the same in both gaps, that no digit or digit group touches
+    (_split_touched); a 2-7 EIN split by a space or a dot after an EIN, employer ID or federal tax ID label; and a
+    9-digit run passing the ABA checksum that a dash touches with no digit glued to it (ABA-111111118, 111111118-22),
+    outside the mail transport headers, as _NINE's (headers False: inside them too, for a window's quick check, which
+    would otherwise read the whole text's headers once per call). Hidden as lone shapes are (_shape_links)."""
+    hi = len(text) if hi is None else hi
+    out = []
+    for m in _SPLIT_SSN.finditer(text, lo, hi):
+        k = ssn_kind(m.group(1), m.group(3), m.group(4))
+        if k and not _split_touched(text, m.start(), m.end()):
+            out.append((m.start(), m.end(), k))
+    for m in _SPLIT_EIN.finditer(text, lo, hi):
+        if not _split_touched(text, m.start(1), m.end(2)):
+            out.append((m.start(1), m.end(2), "ein"))
+    transport = None
+    for m in _SPLIT_NINE.finditer(text, lo, hi):
+        s, e = m.span()
+        dashed = (s and text[s - 1] == "-") or text[e:e + 1] == "-"
+        if not dashed or (s and text[s - 1].isdigit()) or text[e:e + 1].isdigit() or not aba_ok(m.group(0)):
+            continue
+        if transport is None:
+            transport = transport_header_spans(text) if headers else []
+        if not any(a <= s < z for a, z in transport):
+            out.append((s, e, "routing"))
+    return sorted(out)
+
+
+def _chained(text, spans, glued, later=()):
     """spans (sorted, non-overlapping) plus each shape of a dash-joined chain and each lone valid shape (_shape_links)
     that no glued shape holds, hidden whole as its kind, as redact hides it: a shape another kind's span hides is cut
     out of it (_split_absorbed), so it counts once, and each stretch of it spans left showing is added, counted once (the first,
-    unless a span of its kind already holds part of it). One sweep, with bisection: near-linear."""
+    unless a span of its kind already holds part of it). An EIN or routing link a glued run reaches into keeps the
+    stretches it left (_unglued_links); one whose digits redact's re-scans (later, from _rescans) all hid is no new
+    value, as redact counts it (_split_rescanned). One sweep, with bisection:
+    near-linear."""
     glued_at = _Spans((s, e) for s, e, _ in glued)
-    links = [(s, e, k) for s, e, k in _shape_links(text) if not glued_at.overlapping(s, e)]
+    links = _split_rescanned(text, _unglued_links(text, _shape_links(text), glued_at), later)
     if not links:
         return spans
     spans = _split_absorbed(spans, links)
@@ -1033,6 +1095,39 @@ def _chained(text, spans, glued):
                     added.append((pos, ts, gk, _Piece(TAGS[gk], first, False)))
             pos = max(pos, te)
     return sorted(spans + added) if added else spans
+
+
+def _unglued_links(text, links, glued_at):
+    """links (_shape_links) that no glued shape or run (glued_at, a _Spans) holds, as they were; and of each EIN or
+    routing link one reaches into (a fused shape's neighbour run stops at _FUSED_RUN digits, inside it), the stretches
+    it left, from digit to digit: the first as its kind, the rest as long-number, hidden and not counted, so the value
+    counts once."""
+    out = []
+    for s, e, k in links:
+        hits = glued_at.overlapping(s, e)
+        if not hits:
+            out.append((s, e, k))
+            continue
+        if k not in ("ein", "routing"):
+            continue
+        pos = s
+        for ts, te in hits + [(e, e)]:
+            m = re.search(r"\d(?:.*\d)?", text[pos:min(ts, e)]) if pos < ts else None
+            if m:
+                out.append((pos + m.start(), pos + m.end(), k))
+                k = "long-number"
+            pos = max(pos, te)
+    return sorted(out)
+
+
+def _split_rescanned(text, links, later):
+    """links without each EIN or routing link (_split_links) whose digits redact's re-scans (later: (kind, positions)
+    from _rescans) all hid: redact never sees its digits, so it counts nothing for it."""
+    if not later or not any(k in ("ein", "routing") for _, _, k in links):
+        return links
+    hidden = {o for _, pos in later for o in pos}
+    return [(s, e, k) for s, e, k in links if k not in ("ein", "routing")
+            or not all(o in hidden for o in range(s, e) if text[o].isdigit())]
 
 
 def _rescans(text, base, max_passes=3):
@@ -1235,7 +1330,7 @@ def _redact_map(text, max_passes=3):
     # passes reach one link further each, so past the pass cap the rest of a longer chain would show, and a chain
     # nothing reaches into would show whole
     glued_at = _Spans((s, e) for s, e, _ in glued)
-    links = [(s, e, k) for s, e, k in _shape_links(text) if not glued_at.overlapping(s, e)]
+    links = _unglued_links(text, _shape_links(text), glued_at)
     if links:
         glued = sorted(glued + links)
     quiet_links = {(s, e) for s, e, k in links if k == "long-number"}  # hidden as part of a chain, not counted

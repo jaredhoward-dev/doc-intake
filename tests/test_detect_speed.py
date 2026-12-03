@@ -230,3 +230,17 @@ def test_odd_separator_runs_are_fast():
     (red, c), took = _timed(detect.redact, page)
     assert c == {"card": n}
     assert took < 2 * BOUND_S, f"redact took {took:.1f}s"
+
+
+def test_many_split_ssns_eins_and_dash_touched_routing_numbers_are_fast():
+    # 10k lines each holding a split SSN, a labelled EIN split by a space and a routing number a dash touches under an
+    # account label (about 700 kB): each account tag checks a small window for them, not the whole page
+    n = 10000
+    a, g, s = "531", "72", "4086"  # made up, built at run time
+    page = "\n".join(f"Ref {a}.{g}.{s} EIN 12 3456789 Acct ABA-111111118 Total $1.00 Invoice INV-{i}" for i in range(n))
+    (red, c), took = _timed(detect.redact, page)
+    assert c == {"ssn": n, "ein": n, "account": n} and f"{a}.{g}.{s}" not in red and "3456789" not in red
+    assert took < 2 * BOUND_S, f"redact took {took:.1f}s"
+    spans, took = _timed(detect.find_spans, page)
+    assert detect.counts(spans) == c
+    assert took < BOUND_S, f"find_spans took {took:.1f}s"
