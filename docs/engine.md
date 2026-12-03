@@ -3,7 +3,7 @@
 Screen, fingerprint and read personal documents so an AI assistant can work with them without seeing them.
 
 Documents land in an inbox folder. The engine reads each one locally, counts what its detectors find (card,
-account and routing numbers, SSNs, keys, passwords, 2FA codes, ...) without ever printing a value, holds files
+account and routing numbers, IBANs, SSNs, keys, passwords, 2FA codes, ...) without ever printing a value, holds files
 that carry secret material, spots exact and near duplicates of what the records folder already holds, and asks the
 host program where each document should go. Values reach the assistant only as an allowlisted set of fields that
 the user has previewed and approved, and every read is logged.
@@ -26,7 +26,7 @@ pin before moving it.
 | `cli.py`, `__main__.py` | The standalone CLI: reads a TOML config (`--config`, `$DOC_INTAKE_CONFIG`, `./doc-intake.toml`), calls `configure()` and runs the commands, and `doctor`, which checks the setup without reading a document; installed as the `doc-intake` command (`doc_intake.cli:main`) |
 | `config.py` | `configure()`: the records root, inbox, state folder, profiles, known-senders map, routing hook, model, private terms, `today` (the date document dates are judged against), and the few messages that name the host's setup |
 | `places.py` | The root, inbox and state folder; private writes (folders `0700`, files `0600`, atomic); the index of what was filed or held; the access log; sha256; moves that never overwrite |
-| `detect.py` | Sensitive-value detectors and redaction: counts per kind, never values. Checksums (Luhn, ABA, VIN) cut false positives |
+| `detect.py` | Sensitive-value detectors and redaction: counts per kind, never values. Checksums (Luhn, ABA, VIN, IBAN mod-97) cut false positives |
 | `reader.py` | Type sniffing, `pdftotext`, OCR one page at a time, `.eml` bodies, barcodes; each file read in a forked child under a memory cap and a timeout |
 | `fingerprints.py` | sha256 and a text fingerprint (simhash and MinHash) of every file already in the records, cached by path, size and mtime |
 | `similar.py` | The near-duplicate fingerprints and the rule that compares them |
@@ -150,7 +150,8 @@ and any accounting stay in the host.
 
 Read these before trusting it:
 
-- **Detectors are pattern-based and US-centric.** SSNs, ABA routing numbers, US phone and address layouts. Card
+- **Detectors are pattern-based and US-centric.** SSNs, ABA routing numbers, US phone and address layouts; IBANs
+  are the one non-US format. Card
   numbers are found as plain digits, grouped with spaces or dashes, or in dotted card groups (4-4-4-4, 4-6-5,
   4-6-4; narrow on purpose, so thousands, versions and IP addresses stay clean), all Luhn-checked. Grouped digits
   that fail Luhn are hidden as a number, so a dotted 4-4-4-4 order or build number is redacted too; beside other
@@ -228,8 +229,22 @@ Read these before trusting it:
   numbers, a row of IDs): with no card label (`Card`, `Visa`, `Acct`, ...) on its line or the line above, a card in
   it is found only as a whole line of it, so a card written one group per line beside other four-digit groups
   shows. An account tag that runs into such a card shows no digits. A card-shaped Luhn-valid run of other numbers
-  is hidden as a card (`Qty  4201  2033  5179  2931`, see [followups.md](followups.md)). Not found: dotted Luhn-failing runs under 15 digits. Names
-  are not detected at all. Other layouts, other countries' formats and numbers broken up by OCR errors slip
+  is hidden as a card (`Qty  4201  2033  5179  2931`, see [followups.md](followups.md)). Not found: dotted
+  Luhn-failing runs under 15 digits.
+  An IBAN (a country code, 2 check digits and 11 to 30 letters and digits) is hidden whole as `[IBAN]`, kind
+  `iban`, counted once, when its length is its country's (the IBAN registry's table) and it passes the ISO 13616
+  mod-97 check (check digits 02 to 98): compact (`GB82WEST12345698765432`) or in groups of 4 split by one space,
+  dash or no-break space, the same throughout (`GB82 WEST 1234 5698 7654 32`), in upper case, or in any case right
+  after an `IBAN` label. The tag shows no characters. A grouped run longer than the country's length is cut to it
+  (`DE89 3704 0044 0532 0130 00 1234` keeps the `1234`). It is found after everything else and takes the place of
+  the spans inside it (the `[NUMBER]` the long digit run made, an account or member ID label's value), whose counts
+  go with them, so it covers every character they hid; a span that runs past either end of it, or a held one,
+  stays, and the rest of the IBAN still showing is hidden as `[IBAN]`, counted once (`GB82 WEST 1234 5698 7654
+  32@example.com` gives `[IBAN] [NUMBER] [EMAIL]`). Not found: a country missing from the table, mixed separators,
+  column gaps and other separators (tab, dot, slash, thin or narrow no-break space), an IBAN glued to a letter or
+  wrapped across lines, lower case with no label or with words between the label and it (`IBAN number: gb82...`),
+  and a failing check digit (its digits are still a long number). Names are not detected at all. Other layouts,
+  other countries' formats (national account numbers, other than IBANs) and numbers broken up by OCR errors slip
   through.
 - **Held kinds: secret material, never extracted.** A file with a private key, an API key, a 2FA secret or backup
   codes, a labelled password, PIN or secret, or a labelled card security code (`card-code`) is held (`scan` moves

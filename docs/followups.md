@@ -55,6 +55,11 @@ Known gaps, each with what was seen. Fake data only in any example.
   whose groups make a valid 3-2-4 (`Version 123.45.6789`, `Amt 123.45.6789`, `Qty 123 45 6789 pcs`) is hidden as an
   SSN and its field dropped. Still showing: mixed gaps (`531 72.4086`), column gaps, a split shape beside a bare
   number (`1 531 72 4086 2`, `ID 12345 531 72 4086`), and an unlabelled split EIN.
+- **IBANs (decided: hidden whole, no last four).** An IBAN that has its country's length and passes mod-97 is one
+  `[IBAN]` span, in place of the `[NUMBER]` its digit run made, counted once as `iban`. The cost: an upper-case
+  code that starts with a country code and 2 digits, has that country's exact length and passes mod-97 by chance
+  (about 1 in 97 of those) is hidden as an IBAN. Still showing: lower case without an `IBAN` label (its digits
+  still a long number), mixed separators, column gaps, and countries missing from the length table.
 - **Card security codes (decided: held, like a PIN).** A labelled CVV, CVC, CAV2, card security or card
   verification code of 3 or 4 digits is a `card-code`, a held kind: a card number with its code is enough to spend
   on the card, and no bill or statement prints one. `CID`, `CSC` and a bare security or verification code hold only
