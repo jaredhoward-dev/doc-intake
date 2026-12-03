@@ -16,8 +16,9 @@ each in a context the detectors promise to hide it in (docs/engine.md, Limits). 
    long-number that property 1 checks is hidden.
 
 Every value is built at run time from a fixed seed, so nothing here is a real number. For a longer run:
-`DOC_INTAKE_FUZZ_CASES=5000 python3 -I -m pytest -q tests/test_detect_fuzz.py` (about 7 seconds). A failure names the
-case index and its text, so `_case(index)` rebuilds it.
+`DOC_INTAKE_FUZZ_CASES=50000 python3 -I -m pytest -q tests/test_detect_fuzz.py` (about a minute; 5000 cases take
+about 7 seconds). A failure names the case index and its text, so `_case(index)` rebuilds it. ACCEPTED_SHOWING names
+the one case of a 50000-case run whose plant is accepted to show.
 """
 import os
 import random
@@ -31,10 +32,9 @@ from doc_intake import detect
 
 SEED = 20261202
 CASES = int(os.environ.get("DOC_INTAKE_FUZZ_CASES", "300"))
-# Kinds whose find_spans and redact counts differ in some generated cases, before the odd-separator card rule as
-# after it: a label-reached value (license, account) that redact's re-scans find again, and the number pieces
-# around it (docs/followups.md). Every other kind must agree exactly.
-COUNT_DRIFT = frozenset({"long-number", "drivers-license", "account"})
+# Cases whose planted card is accepted to show (docs/followups.md, decided): a card written one group per line in
+# an unlabelled list of four-digit groups, beside another card. Property 1 skips card plants there; the rest holds.
+ACCEPTED_SHOWING = {48750: "card"}
 SLOW = 1.0  # seconds a case may take, generous so a busy CI runner isn't flaky
 
 WORDS = ["Total", "Subtotal", "TAX", "Qty", "Item", "Store", "Thank", "you", "Cashier", "Ref", "Order", "SKU", "Paid",
@@ -326,7 +326,7 @@ def _check(index, text, plants):
 
     # 1. no planted value shows
     for s, e, kind in plants:
-        if kind == "control":
+        if kind == "control" or ACCEPTED_SHOWING.get(index) == kind:
             continue
         showing = [k for k in range(s, e) if text[k].isalnum() and k in kept]
         assert not showing, "%s: %s %r shows in %r" % (where, kind, text[s:e], red)
@@ -348,10 +348,9 @@ def _check(index, text, plants):
     old_kept = _frozen_redact_kept(text)
     assert all(k in old_kept for k in digits if k in kept), ("redact hides less than round 5", where, red)
 
-    # 5. the counts agree: find_spans counts what redact counts, as the scan tests check case by case, except the
-    # kinds whose counts are known to differ (COUNT_DRIFT)
+    # 5. the counts agree: find_spans counts what redact counts, kind by kind, as the scan tests check case by case
     got = detect.counts(spans)
-    differ = {k for k in set(got) | set(counted) if got.get(k, 0) != counted.get(k, 0)} - COUNT_DRIFT
+    differ = {k for k in set(got) | set(counted) if got.get(k, 0) != counted.get(k, 0)}
     assert not differ, ("counts differ", where, got, counted)
 
     # 6. a control run (Luhn-failing, card-grouped in odd gaps) gets nothing the round-5 detector didn't hide

@@ -35,20 +35,12 @@ Known gaps, each with what was seen. Fake data only in any example.
   `Qty  4201  2033  5179  2931` comes out as `Qty  [CARD-last4:2931]`. The round-5 scan already hides the same
   groups with single spaces, a missed card can't be undone, and a dropped field shows in the dropped count.
   Pinned in `test_double_space_column_of_card_shaped_groups_is_hidden`.
-- **`find_spans` and `redact` counts drift for licenses, accounts and the numbers beside them (found by
-  `tests/test_detect_fuzz.py`).** In about 1 in 100 generated cases `redact` counts a label-reached license or
-  account value once more than `find_spans` does, and the long-number pieces around it one fewer (not yet
-  diagnosed; its re-scans finding the value again is the likely cause). Only the counts differ. The fuzz test checks
-  every other kind for exact agreement and lists these in `COUNT_DRIFT`; a fix drops them from that set. Past
-  5000 cases a rarer drift shows in other kinds too: a 50000-case run has 5 cases (10055, 18160, 24989, 29610,
-  44354: SSN shapes fused onto digit runs or dash-chained) where `redact` counts one more SSN, ITIN or card than
-  `find_spans`, and one (5831) where a planted e-mail address after a license label's chain of shapes shows. All
-  six come out the same with the detector from before the odd-separator card rule.
 - **A card one group per line in an unlabelled list of numbers shows (decided: accepted).** A run of six or more
   four-digit groups split by line breaks, commas, slashes, bars or underscores reads as a list (store numbers,
   a row of IDs), and without a card label near it a card in it is found only as a whole line. So a card written
   one group per line right beside another card or other four-digit groups, with no label, shows (fuzz case
-  48750 of a 50000-case run). Without the rule a list of six store numbers read as a card about 1 time in 10.
+  48750 of a 50000-case run, skipped for that card in `ACCEPTED_SHOWING`). Without the rule a list of six store
+  numbers read as a card about 1 time in 10.
 - **A routing number a dash touches: fixed (found by `tests/test_detect_fuzz.py`).** A 9-digit number passing the
   ABA checksum was hidden only with no digit or dash on either side, so `ABA-111111118` and `Routing 111111118-`
   showed. Now a dash may touch it on either side, with no digit glued to it (`ABA-111111118-22` hides the nine
