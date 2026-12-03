@@ -829,8 +829,9 @@ def _odd_cards(text):
     A run of _ODD_LIST_RUN or more groups of exactly four digits (a date, an expiry or a tail doesn't count), its
     gaps line breaks, commas, slashes, bars, underscores or spaces and not spaces or tabs only, reads as a list of
     numbers (store numbers one per line, a CSV row of IDs, a table): with no card label (_CARD_LABEL) on its line
-    before it or on the line above, a card in it must be a whole line of it, so a stretch across lines or out of a
-    row of IDs isn't taken, and nothing in it is a misread card.
+    before it or on the line above, a card in it must be a whole line of it or a column at the list's edge
+    (_odd_column_card), so another stretch across lines or out of a row of IDs isn't taken, and nothing in it is a
+    misread card.
     A run whose first group is longer than four digits may hold a card whose first group is fused onto the digits
     before it (Acct 123456784012|8888|8888|1881): the first group's last four and the groups after them, when card-
     grouped and a card, are one too.
@@ -846,10 +847,10 @@ def _odd_cards(text):
                   and all(_ODD_LIST_GAP.fullmatch(g) for g in gaps) and not all(_ODD_FLAT_GAP.fullmatch(g) for g in gaps)
                   and not _odd_label_near(text, m.start()))
 
-        def ok(piece, i, j, gaps=gaps, listed=listed):
+        def ok(piece, i, j, gaps=gaps, listed=listed, groups=groups):
             if listed and ("\n" in "".join(gaps[i:j]) or (i and "\n" not in gaps[i - 1])
-                           or (j < len(gaps) and "\n" not in gaps[j])):
-                return False  # in a list with no card label, a card is a whole line of it
+                           or (j < len(gaps) and "\n" not in gaps[j])) and not _odd_column_card(groups, gaps, i, j):
+                return False  # in a list with no card label, a card is a whole line of it, or an edge column
             return _odd_card_ok(piece)
         norm, ng = "", []  # the run with single-space gaps, and its groups
         for a, z in groups:
@@ -888,6 +889,48 @@ def _odd_cards(text):
         overlong = _overlong_cards(norm, found)
         for (i, j, ambiguous), (ns, ne, _) in zip(cards, found):
             out.append((m.start() + groups[i][0], m.start() + groups[j][1], "card", ambiguous or (ns, ne) in overlong))
+    return out + _dotted_short(text, out)  # and a dotted misread card under 15 digits, which the runs above skip
+
+
+_LINE_GAP = re.compile(r"[^\S\r\n]*\r?\n[^\S\r\n]*")  # one line break, with or without spaces around it
+
+
+def _odd_column_card(groups, gaps, i, j):
+    """Whether groups i..j of a list run (_odd_cards) may be a card written one group per line beside other
+    four-digit groups (fuzz case 48750: ... (3589 / 3060 / 9407 / 3966 then 4229 9548 3179 5658 on that line): four
+    groups of four digits, one line break between each, that begin or end the run, the groups before or after them
+    on the same line as the first or last (no line break in that gap). A list one number per line is one column of
+    six or more, so no four of it are such a stretch."""
+    if j - i != 3 or any(z - a != 4 for a, z in groups[i:j + 1]):
+        return False
+    if not all(_LINE_GAP.fullmatch(g) for g in gaps[i:j]):
+        return False
+    if i and j < len(gaps):
+        return False  # not at the list's edge: a ragged table's column more likely than a card
+    return not ((i and "\n" in gaps[i - 1]) or (j < len(gaps) and "\n" in gaps[j]))
+
+
+# A dotted card-grouped run of 13 or 14 digits (4.4.4.1, 4.4.4.2, 4.6.4), one dot throughout, nothing word-like or
+# a dot-, comma- or dash-joined digit on either side: the round-5 scan hides a Luhn-failing dotted run only from 15
+# digits.
+_DOTTED_SHORT = re.compile(r"(?<![\w.])(?<!\d[-,])(?:\d{4}\.\d{4}\.\d{4}\.\d{1,2}|\d{4}\.\d{6}\.\d{4})"
+                           r"(?!\w)(?![.,-]\d)")
+
+
+def _dotted_short(text, taken):
+    """[(start, end, "long-number", True)] for each dotted card-grouped run of 13 or 14 digits (_DOTTED_SHORT) that
+    fails Luhn and has an issuer prefix for its length (card_prefix_ok: a 13-digit 4..., a 14-digit Diners 30-305,
+    36, 38, 39), not overlapping taken: a misread card, as the round-5 scan hides 4111.1111.1111.1112. Thousands,
+    versions, IP addresses, dates and decimals have groups shorter than four or other lengths, so they stay."""
+    out, at = [], None
+    for m in _DOTTED_SHORT.finditer(text):
+        d = m.group(0).replace(".", "")
+        if not card_prefix_ok(d) or luhn_ok(d):
+            continue
+        if at is None:
+            at = _Spans((a, z) for a, z, _ in _union([(s, e, "long-number") for s, e, _, _ in taken]))
+        if not at.overlapping(m.start(), m.end()):
+            out.append((m.start(), m.end(), "long-number", True))
     return out
 
 

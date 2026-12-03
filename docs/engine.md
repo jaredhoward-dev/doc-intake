@@ -229,10 +229,16 @@ Read these before trusting it:
   with an issuer prefix, alone or with a short tail, is hidden as `[NUMBER]`; without a prefix it stays. A run of
   six or more four-digit groups split by line breaks, commas, slashes, bars or underscores reads as a list (store
   numbers, a row of IDs): with no card label (`Card`, `Visa`, `Acct`, ...) on its line or the line above, a card in
-  it is found only as a whole line of it, so a card written one group per line beside other four-digit groups
-  shows. An account tag that runs into such a card shows no digits. A card-shaped Luhn-valid run of other numbers
-  is hidden as a card (`Qty  4201  2033  5179  2931`, see [followups.md](followups.md)). Not found: dotted
-  Luhn-failing runs under 15 digits.
+  it is found only as a whole line of it, or as four four-digit groups one per line (single line breaks) that
+  begin or end the list, with the groups before or after them on the same line as their first or last
+  (`(3589` / `3060` / `9407` / `3966  4229 9548 3179 5658`); a card one group per line inside the list, or whose
+  column continues on the line above or below, shows. An account tag that runs into such a card shows no digits. A
+  card-shaped Luhn-valid run of other numbers is hidden as a card (`Qty  4201  2033  5179  2931`, see
+  [followups.md](followups.md)). A dotted Luhn-failing run of 13 or 14 digits grouped 4.4.4.1, 4.4.4.2 or 4.6.4,
+  one dot throughout, with an issuer prefix for its length (a 13-digit `4`, a 14-digit Diners `30`-`305`, `36`,
+  `38`, `39`) and no letter, dot-, comma- or dash-joined digit beside it, is hidden as `[NUMBER]`
+  (`4111.1111.1111.2`). Not found: a dotted 12-digit 4.4.4 run (no card is that short; spaced, it stays too) and a
+  dotted run without a prefix (`2024.1234.5678.9`).
   An IBAN (a country code, 2 check digits and 11 to 30 letters and digits) is hidden whole as `[IBAN]`, kind
   `iban`, counted once, when its length is its country's (the IBAN registry's table) and it passes the ISO 13616
   mod-97 check (check digits 02 to 98): compact (`GB82WEST12345698765432`) or in groups of 4 split by one space,
