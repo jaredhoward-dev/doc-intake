@@ -747,30 +747,81 @@ def _lone_ssns(text):
 
 
 # A run of digit groups joined by any of the separators a card is written with: whitespace of any kind (a no-break
-# space, a tab, line breaks, blank lines), with or without one dash (ASCII or U+2010-U+2015), slash, underscore,
-# comma, dot or bar. Each gap is bounded and must hold a non-digit, so the scan is linear.
-_ODD_SEPS = "\\-\u2010-\u2015/_,.|"
-_ODD_GAP = r"(?:\s{0,6}[" + _ODD_SEPS + r"]\s{0,6}|\s{1,12})"
+# space, a tab, line breaks, blank lines, a zero-width space or joiner, a column gap of up to 40), with or without one
+# or two separators (a dash, ASCII or U+2010-U+2015, slash, underscore, comma, dot, bar, star, colon, semicolon,
+# apostrophe or middle dot: 4111--1111, 4111 - - 1111). Each gap is bounded and must hold a non-digit, so the scan
+# is linear.
+_ODD_SEPS = "\\-\u2010-\u2015/_,.|*:;'\u00b7"
+_ODD_WS = r"[\s\u200b-\u200d\u2060]"
+_ODD_GAP = r"(?:" + _ODD_WS + r"{0,6}(?:[" + _ODD_SEPS + r"]" + _ODD_WS + r"{0,6}){1,2}|" + _ODD_WS + r"{1,40})"
 _ODD_RUN = re.compile(r"(?<!\d)\d+(?:" + _ODD_GAP + r"\d+)+")
 _ODD_PLAIN = frozenset((" ", "-", "."))  # the gaps _CARD takes: a run of only these is the round-5 scan's
+_ODD_SHAPE = re.compile(r"^\d{4} \d{4} \d{5}$")  # 4-4-5 (a 13-digit Visa), on top of _CARD_GROUPS, here only
+# A list's gaps (line breaks, commas, slashes, bars, underscores), and a gap of spaces or tabs only
+_ODD_LIST_GAP = re.compile(r"[\s\u200b-\u200d\u2060,/|_]+")
+_ODD_FLAT_GAP = re.compile(r"[^\S\r\n]+")
+_ODD_LIST_RUN = 6  # four-digit groups in a run that reads as a list (store numbers, CSV IDs) without a card label
+_CARD_LABEL = re.compile(r"(?i)\b(?:card|cc|visa|master\s?card|amex|american\s+express|discover|diners|jcb|acct"
+                         r"|account|credit|debit)\b")
+
+
+def _odd_shape_ok(piece):
+    """piece (single-space groups) is grouped as a card: _CARD_GROUPS, or 4-4-5."""
+    return bool(_CARD_GROUPS.match(piece) or _ODD_SHAPE.match(piece))
+
+
+def _odd_card_ok(piece):
+    return _odd_shape_ok(piece) and is_card(re.sub(r"\D", "", piece))
+
+
+def _odd_label_near(text, s):
+    """Whether a card label sits on the line where s is, before it, or on the line before (at most 200 characters
+    back)."""
+    line = text.rfind("\n", 0, s)
+    lo = text.rfind("\n", 0, line) + 1 if line != -1 else 0
+    return bool(_CARD_LABEL.search(text, max(lo, s - 200), s))
 
 
 def _odd_cards(text):
-    """[(start, end, quiet)] of the cards in runs of digit groups (_ODD_RUN) with at least one gap _CARD doesn't take,
-    read as the round-5 scan reads a run of space-joined groups (_card_spans): from each group, the longest stretch
-    of whole groups that is card-grouped (_CARD_GROUPS: 4-4-4-4, 4-4-4-4-1..3, 4-4-4-1..4, 4-6-5, 4-6-4, or one
-    ungrouped run) and passes length, prefix and Luhn, overlapping stretches merged; the groups around a card (a short
-    tail, a fifth group, an expiry) stay as they are. Unlike that scan, a run is never taken whole without its
-    grouping, so dash-joined SSN shapes on the line above can't be read into a card. quiet is True where the last
-    four are a guess: merged stretches ending at different groups, or a shorter card inside (_overlong_cards).
-    Luhn-failing stretches get nothing here: the round-5 long-number reading of them is not repeated. Each start tries
-    at most 19 groups, so this is linear in the run."""
+    """[(start, end, kind, quiet)] in runs of digit groups (_ODD_RUN) with at least one gap _CARD doesn't take.
+
+    Cards, read as the round-5 scan reads a run of space-joined groups (_card_spans): from each group, the longest
+    stretch of whole groups that is card-grouped (_CARD_GROUPS: 4-4-4-4, 4-4-4-4-1..3, 4-4-4-1..4, 4-6-5, 4-6-4, or
+    one ungrouped run; and 4-4-5) and passes length, prefix and Luhn, overlapping stretches merged; the groups
+    around a card (a short tail, a fifth group, an expiry) stay as they are. Unlike that scan, a run is never taken
+    whole without its grouping, so dash-joined SSN shapes on the line above can't be read into a card. quiet is True
+    where the last four are a guess: merged stretches ending at different groups, or a shorter card inside
+    (_overlong_cards).
+
+    A run with no card that is card-grouped as a whole, with an issuer prefix (card_prefix_ok), or is that with one
+    short tail group of 1-3 digits after it, is a misread card: hidden whole (the tail left) as long-number, as the
+    round-5 scan hides 4111 1111 1111 1112.
+
+    A run of _ODD_LIST_RUN or more groups of exactly four digits (a date, an expiry or a tail doesn't count), its
+    gaps line breaks, commas, slashes, bars, underscores or spaces and not spaces or tabs only, reads as a list of
+    numbers (store numbers one per line, a CSV row of IDs, a table): with no card label (_CARD_LABEL) on its line
+    before it or on the line above, a card in it must be a whole line of it, so a stretch across lines or out of a
+    row of IDs isn't taken, and nothing in it is a misread card.
+    A run whose first group is longer than four digits may hold a card whose first group is fused onto the digits
+    before it (Acct 123456784012|8888|8888|1881): the first group's last four and the groups after them, when card-
+    grouped and a card, are one too.
+    Each start tries at most 19 groups, so this is linear in the run."""
     out = []
     for m in _ODD_RUN.finditer(text):
         raw = m.group(0)
         groups = [(g.start(), g.end()) for g in _CARD_PIECE.finditer(raw)]
-        if all(raw[z:a] in _ODD_PLAIN for (_, z), (a, _) in zip(groups, groups[1:])):
+        gaps = [raw[z:a] for (_, z), (a, _) in zip(groups, groups[1:])]
+        if all(g in _ODD_PLAIN for g in gaps):
             continue  # every gap is one _CARD takes: the round-5 scan's run
+        listed = (sum(z - a == 4 for a, z in groups) >= _ODD_LIST_RUN
+                  and all(_ODD_LIST_GAP.fullmatch(g) for g in gaps) and not all(_ODD_FLAT_GAP.fullmatch(g) for g in gaps)
+                  and not _odd_label_near(text, m.start()))
+
+        def ok(piece, i, j, gaps=gaps, listed=listed):
+            if listed and ("\n" in "".join(gaps[i:j]) or (i and "\n" not in gaps[i - 1])
+                           or (j < len(gaps) and "\n" not in gaps[j])):
+                return False  # in a list with no card label, a card is a whole line of it
+            return _odd_card_ok(piece)
         norm, ng = "", []  # the run with single-space gaps, and its groups
         for a, z in groups:
             norm += " " if norm else ""
@@ -778,26 +829,63 @@ def _odd_cards(text):
             norm += raw[a:z]
         cards = []
         for i in range(len(ng)):
-            b = _longest_stretch(norm, ng, (i,), len(ng), lambda piece, i, j: _card_stretch_ok(piece))
+            b = _longest_stretch(norm, ng, (i,), len(ng), ok)
             if not b:
                 continue
             if cards and b[0] <= cards[-1][1]:
                 cards[-1] = (cards[-1][0], max(cards[-1][1], b[1]), cards[-1][2] or b[1] != cards[-1][1])
             else:
                 cards.append((b[0], b[1], False))
+        lead = ng[0][1] - ng[0][0]
+        if lead > 4 and not (cards and cards[0][0] == 0) and not listed:
+            # a card whose first group is fused onto the digits before it (an account value: Acct 123456784012|...):
+            # the last four of the first group and the groups after it, when they are a card
+            best = None
+            for j in range(1, min(len(ng), 5)):
+                if _odd_card_ok(norm[ng[0][1] - 4:ng[j][1]]):
+                    best = j
+            if best is not None and not (cards and cards[0][0] <= best):
+                out.append((m.start() + groups[0][1] - 4, m.start() + groups[best][1], "card", False))
+        if not cards and not listed:
+            ends = [len(ng)] + ([len(ng) - 1] if len(ng) > 1 and ng[-1][1] - ng[-1][0] <= 3 else [])
+            for j in ends:
+                piece = norm[:ng[j - 1][1]]
+                d = re.sub(r"\D", "", piece)
+                if 13 <= len(d) <= 19 and _odd_shape_ok(piece) and card_prefix_ok(d):
+                    out.append((m.start(), m.start() + groups[j - 1][1], "long-number", True))
+                    break
+            continue
         found = [(ng[i][0], ng[j][1], "card") for i, j, _ in cards]
         overlong = _overlong_cards(norm, found)
         for (i, j, ambiguous), (ns, ne, _) in zip(cards, found):
-            out.append((m.start() + groups[i][0], m.start() + groups[j][1], ambiguous or (ns, ne) in overlong))
+            out.append((m.start() + groups[i][0], m.start() + groups[j][1], "card", ambiguous or (ns, ne) in overlong))
     return out
 
 
-def _odd_card_tag(text, s, e, quiet, shown):
-    """The tag for an odd-separator card (_odd_cards): its last four when they are no guess (not quiet) and every
-    digit of it was still showing (shown(k) for a position k), as a lone card's tag; [CARD] otherwise."""
-    if not quiet and all(shown(k) for k in range(s, e) if text[k].isdigit()):
+def _odd_tag(text, s, e, kind, quiet, glued):
+    """The tag for an odd-separator card or number (_odd_cards): a card's last four when they are no guess (not
+    quiet) and no glued SSN shape or chain link reaches into it (glued: whether one does); [CARD] or [NUMBER]
+    otherwise."""
+    if kind == "card" and not quiet and not glued:
         return _tag("card", text[s:e])
-    return "[CARD]"
+    return "[CARD]" if kind == "card" else TAGS[kind]
+
+
+def _odd_bare(spans_at, odd):
+    """The (start, end) in spans_at, sorted [(start, end, kind)] of spans whose tags show digits, that overlap an
+    odd-separator value (odd: [(start, end)]): such a tag must lose its digits, since its last four could be the
+    card's (Acct 12345678 4012|8888|8888|1881 reaches the card's first group; Acct 4111 1111 then the card's other
+    two groups on the next line holds its middle). A card span lying inside the value keeps its tag: it is that card,
+    or a card inside it, as the round-5 scan tagged it."""
+    starts = [s for s, _, _ in spans_at]
+    ends = [e for _, e, _ in spans_at]
+    out = set()
+    for os_, oe in odd:
+        for i in range(bisect.bisect_right(ends, os_), bisect.bisect_left(starts, oe)):
+            s, e, k = spans_at[i]
+            if not (k == "card" and os_ <= s and e <= oe):
+                out.add((s, e))
+    return out
 
 
 def _context(text):
@@ -821,30 +909,41 @@ def find_spans(text):
     with a separator the round-5 scan doesn't take (_odd_cards), hidden as redact hides it (_with_odd_cards)."""
     ctx = _context(text)
     spans = _rescanned(text, _first_spans(text, ctx), _rescans(text, ctx[0]))
-    return _with_odd_cards(text, _chained(text, spans, ctx[1]))
+    return _with_odd_cards(text, _chained(text, spans, ctx[1]), ctx[1] + _shape_links(text))
 
 
-def _with_odd_cards(text, spans):
-    """spans (sorted, non-overlapping) plus each odd-separator card (_odd_cards), as redact hides it after its passes:
-    each stretch of it spans left showing, from its first digit to its last, as a card, counted once (the first
-    stretch). Its tag shows the last four only when no span hid any of it (_odd_card_tag): where a glued SSN or a
-    chain link reaches into it, spans hold that shape, so the tag shows no digits."""
+def _with_odd_cards(text, spans, glued):
+    """spans (sorted, non-overlapping) plus each odd-separator card or misread number (_odd_cards), as redact hides it
+    after its passes: each stretch of it spans left showing, from its first digit to its last, as its kind, counted
+    once (the first stretch). A card's tag shows its last four only when they are no guess and no glued SSN shape or
+    chain link (glued) reaches into it (_odd_tag); a span with last four that runs into one without lying inside it
+    loses its digits (_odd_bare)."""
     cards = _odd_cards(text)
     if not cards:
         return spans
+    glued_at = _Spans((s, e) for s, e, _ in glued)
+    bare = _odd_bare([(s, e, k) for s, e, k, t in spans if "-last4:" in t], [(s, e) for s, e, _, _ in cards])
+    if bare:
+        out = []
+        for s, e, k, t in spans:
+            if (s, e) in bare:
+                b = f"[{k.upper()}]"
+                t = _Piece(b, t.whole, t.counted, t.extra) if isinstance(t, _Piece) else b
+            out.append((s, e, k, t))
+        spans = out
     covered = _Spans((s, e) for s, e, _, _ in spans)
     added = []
-    for cs, ce, q in cards:
-        tag, first, pos = _odd_card_tag(text, cs, ce, q, lambda k: not covered.overlapping(k, k + 1)), None, cs
+    for cs, ce, kind, q in cards:
+        tag, first, pos = _odd_tag(text, cs, ce, kind, q, bool(glued_at.overlapping(cs, ce))), None, cs
         for ts, te in covered.overlapping(cs, ce) + [(ce, ce)]:
             digits = [k for k in range(pos, min(ts, ce)) if text[k].isdigit()]
             if digits:
                 a, z = digits[0], digits[-1] + 1
                 if first is None:
                     first = (a, z)
-                    added.append((a, z, "card", tag))
+                    added.append((a, z, kind, tag))
                 else:
-                    added.append((a, z, "card", _Piece(tag, first, False)))
+                    added.append((a, z, kind, _Piece(tag, first, False)))
             pos = max(pos, te)
     return sorted(spans + added) if added else spans
 
@@ -1140,20 +1239,43 @@ def _redact_map(text, max_passes=3):
     if links:
         glued = sorted(glued + links)
     quiet_links = {(s, e) for s, e, k in links if k == "long-number"}  # hidden as part of a chain, not counted
-    # and each odd-separator card (_odd_cards), hidden the same way, counted once as a card: its stretches outside the
-    # glued shapes and links (they keep their own kind), the tag without digits when one reaches into it
+    # and each odd-separator card or misread number (_odd_cards), hidden the same way, counted once as its kind: its
+    # stretches outside the glued shapes and links (they keep their own kind), a card's tag without digits when one
+    # reaches into it (_odd_tag); and a tag with last four that runs into one without lying inside it loses them
     glued_at = _Spans((s, e) for s, e, _ in glued)
     odd_tags, odd_card, odd = {}, {}, []
     cards = _odd_cards(text)
     if cards:
-        showing = {o for o in orig if o is not None}
-        for cs, ce, q in cards:
+        nxt, after = [len(text)] * (len(chars) + 1), len(text)  # nxt[i]: the first kept position at or after i
+        for k in range(len(chars) - 1, -1, -1):
+            if orig[k] is not None:
+                after = orig[k]
+            nxt[k] = after
+        nxt[len(chars)] = len(text)
+        ranges, k, prev = {}, 0, -1  # each digit-showing tag's hidden range in text: between the kept neighbours
+        while k < len(chars):
+            if tid[k] is None:
+                prev = orig[k] if orig[k] is not None else prev
+                k += 1
+                continue
+            j = k
+            while j < len(chars) and tid[j] == tid[k]:
+                j += 1
+            m = re.match(r"\[([A-Z-]+?)-last4:", "".join(chars[k:j]))
+            if m:
+                ranges[(prev + 1, nxt[j])] = (tid[k], m.group(1))
+            k = j
+        at = sorted((a, z, kind.lower()) for (a, z), (_, kind) in ranges.items())
+        for r in _odd_bare(at, [(s, e) for s, e, _, _ in cards]):
+            t, kind = ranges[r]
+            bare.setdefault(t, f"[{kind}]")
+        for cs, ce, kind, q in cards:
             hits = glued_at.overlapping(cs, ce)
-            tag = "[CARD]" if hits else _odd_card_tag(text, cs, ce, q, showing.__contains__)
+            tag = _odd_tag(text, cs, ce, kind, q, bool(hits))
             pos = cs
             for ts, te in hits + [(ce, ce)]:
                 if pos < ts and any(text[k].isdigit() for k in range(pos, min(ts, ce))):
-                    odd.append((pos, min(ts, ce), "card"))
+                    odd.append((pos, min(ts, ce), kind))
                     odd_tags[odd[-1][:2]], odd_card[odd[-1][:2]] = tag, (cs, ce)
                 pos = max(pos, te)
         glued = sorted(glued + odd)
