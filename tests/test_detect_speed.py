@@ -275,3 +275,7 @@ def test_many_ibans_and_long_group_runs_are_fast():
     run = "Ref " + " ".join("GB82" for _ in range(40000)) + " end"
     spans, took = _timed(detect._iban_spans, run)
     assert spans == [] and took < BOUND_S
+    # every start tries a line break with up to 40 blanks on each side, once: bounded, so still linear
+    gaps = "".join("GB82 WEST" + " " * 40 + "\n" + " " * 40 for _ in range(20000))
+    spans, took = _timed(detect._iban_spans, gaps)
+    assert spans == [] and took < BOUND_S, f"_iban_spans took {took:.1f}s"

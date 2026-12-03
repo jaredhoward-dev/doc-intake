@@ -1343,7 +1343,10 @@ _ALNUM = re.compile(r"[^\W_]")  # a letter or digit
 def counts(spans):
     """Spans per kind; a span cut into pieces around a glued SSN (_Piece) counts once."""
     c = Counter(k for _, _, k, tag in spans if getattr(tag, "counted", True))
-    c.update(tag.extra for _, _, _, tag in spans if getattr(tag, "extra", None))
+    for _, _, _, tag in spans:
+        extra = getattr(tag, "extra", None)
+        if extra:  # a kind, or a tuple of them (an IBAN's count riding on a span that hid it whole: _with_ibans)
+            c.update(extra if isinstance(extra, tuple) else (extra,))
     return dict(c)
 
 
@@ -1541,15 +1544,15 @@ def _redact_map(text, max_passes=3):
         kept = [o for o in kept if o in kept_at]
     # last, each IBAN, as find_spans hides it (_iban_plan, on the spans find_spans has before it): one [IBAN] in place
     # of everything between the characters left showing around it, or each stretch of it still showing
-    if _IBAN.search(text):
+    if _IBAN.search(text) and _iban_spans(text):
         pre = _spans_before_ibans(text)
         plan = _iban_plan(text, pre)
         if plan:
             out, kept = _redact_ibans(plan, out, kept, kept_at)
-            for _, _, absorbed, pieces in plan:
+            for _, _, absorbed, pieces, carrier in plan:
                 if absorbed is not None:
                     total.subtract(counts([pre[i] for i in absorbed]))
-                total["iban"] += 1 if absorbed is not None else sum(c for _, _, c in pieces)
+                total["iban"] += 1  # once, however it is hidden (_iban_plan)
             total = Counter({k: n for k, n in total.items() if n})
     return "".join(out), dict(total), kept
 
@@ -1559,7 +1562,7 @@ def _redact_ibans(plan, out, kept, kept_at):
     positions in text left showing, ascending, and kept_at, each one's index in out. An IBAN whose spans go takes
     everything between the characters left showing around it; one whose spans stay, each stretch still showing."""
     ops, gone = {}, set()  # ops: index in out -> (end index, tag)
-    for s, e, absorbed, pieces in plan:
+    for s, e, absorbed, pieces, _ in plan:
         a, b = bisect.bisect_left(kept, s), bisect.bisect_left(kept, e)
         if absorbed is not None:
             i = kept_at[kept[a - 1]] + 1 if a > 0 else 0
@@ -1719,10 +1722,13 @@ _IBAN_LENGTHS = {
     "SM": 27, "SO": 23, "ST": 25, "SV": 28, "TL": 23, "TN": 24, "TR": 26, "UA": 29, "VA": 22, "VG": 24, "XK": 20,
     "YE": 30}
 # a country code, 2 check digits, then 11 to 30 letters and digits: compact, or in groups of 4 split by one space,
-# dash or no-break space, the same throughout, the last group 1 to 4 long. Bounded repeats: linear.
-_IBAN = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{2}\d{2}(?:([ \u00a0-])[A-Za-z0-9]{4}(?:\1[A-Za-z0-9]{4}){0,7}"
-                   r"(?:\1[A-Za-z0-9]{1,3})?|[A-Za-z0-9]{11,30})(?![A-Za-z0-9])")
-_IBAN_LABEL = re.compile(r"(?i:\biban)[^\w\n]{0,6}$")
+# tab, dash, dot, slash, no-break, thin or narrow no-break space, the same throughout, the last group 1 to 4 long,
+# and once a line break between two groups (_iban_at reads it, a character at a time, at most 34 of them: linear)
+_IBAN = re.compile(r"(?=[A-Za-z]{2}\d{2})")  # where one may start
+_IBAN_SEPS = frozenset(" \t-./   ")
+_IBAN_WRAP = re.compile(r"[ \t]{0,40}\r?\n[ \t]{0,40}(?=[A-Za-z0-9])")
+_IBAN_LABEL = re.compile(r"(?i:(?<![A-Za-z])iban)[^\n]{0,12}\Z")
+_IBAN_REACH = 16  # characters before a value an IBAN label may start in: the label, then up to 12
 
 
 def iban_ok(v):
@@ -1736,40 +1742,67 @@ def iban_ok(v):
     return int("".join(str(int(c, 36)) for c in v[4:] + v[:4])) % 97 == 1
 
 
+def _iban_at(text, s):
+    """(end, value) of the IBAN-shaped run starting at s, read to its country's length, or None: compact, or grouped
+    by 4 with one separator (_IBAN_SEPS) throughout and at most one line break (_IBAN_WRAP) at a group's end."""
+    want = _IBAN_LENGTHS.get(text[s:s + 2].upper())
+    if want is None:
+        return None
+    pos, value, sep, wrapped = s + 4, [text[s:s + 4]], None, False
+    grouped = pos < len(text) and (text[pos] in _IBAN_SEPS or text[pos] in "\r\n")
+    n = 4
+    while n < want:
+        if grouped and n % 4 == 0:  # a group's end: the separator, or the one line break
+            c = text[pos] if pos < len(text) else ""
+            m = None if wrapped else _IBAN_WRAP.match(text, pos)
+            if m:
+                pos, wrapped = m.end(), True
+            elif c and c in _IBAN_SEPS and (sep is None or c == sep):
+                pos, sep = pos + 1, c
+            else:
+                return None
+        if pos >= len(text) or not text[pos].isascii() or not text[pos].isalnum():
+            return None
+        value.append(text[pos])
+        pos, n = pos + 1, n + 1
+    return pos, "".join(value)
+
+
 def _iban_spans(text):
-    """[(start, end)], sorted and disjoint: each IBAN in text. Upper case, or any case right after an IBAN label;
-    a grouped run longer than its country's length is cut to it at a group's end (more groups may follow)."""
-    out = []
+    """[(start, end)], sorted and disjoint: each IBAN in text (_iban_at) that has its country's length and passes
+    mod-97 (iban_ok), with no letter or digit glued to it, in upper case. After an IBAN label (_IBAN_LABEL: up to 12
+    characters before it on its line) any case, and a letter may be glued to either end (IBAN: RefDE12...). A grouped
+    run longer than its country's length is cut to it at a group's end (more groups may follow)."""
+    out, after = [], 0
     for m in _IBAN.finditer(text):
-        s, raw, sep = m.start(), m.group(0), m.group(1)
-        want = _IBAN_LENGTHS.get(raw[:2].upper())
-        if want is None:
+        s = m.start()
+        if s < after:
             continue
-        if sep:
-            groups, n, end = raw.split(sep), 0, s
-            for i, g in enumerate(groups):
-                n += len(g)
-                end += len(g) + (i > 0)
-                if n >= want:
-                    break
-            value = "".join(groups)[:n]
-        else:
-            value, end = raw, m.end()
-        if len(value) != want or not iban_ok(value):
+        got = _iban_at(text, s)
+        if got is None or not iban_ok(got[1]):
             continue
-        if not value.isupper() and not _IBAN_LABEL.search(text, max(0, s - 12), s):
+        end, value = got
+        before, nxt = text[s - 1:s], text[end:end + 1]
+        glued = (before.isalnum(), nxt.isalnum())
+        if before.isdigit() or nxt.isdigit():
             continue
+        if not value.isupper() or any(glued):
+            if not _IBAN_LABEL.search(text, max(0, s - _IBAN_REACH), s):
+                continue
         out.append((s, end))
+        after = end
     return out
 
 
 def _iban_plan(text, spans):
-    """[(start, end, absorbed, pieces)] for each IBAN (_iban_spans) in text, given spans (sorted, non-overlapping):
-    when every span overlapping it lies inside it and can go without changing another span's count (no held kind,
-    no piece that carries a count or whose counted piece lies elsewhere), absorbed is [their indices in spans] and
-    the IBAN is one [IBAN] span over them, so it covers every character they hid; else absorbed is None and pieces
-    is [(start, end, counted)], each stretch of the IBAN those spans left showing, from its first letter or digit to
-    its last, the first counted."""
+    """[(start, end, absorbed, pieces, carrier)] for each IBAN (_iban_spans) in text, given spans (sorted,
+    non-overlapping): when every span overlapping it lies inside it and can go without changing another span's
+    count (no held kind, no piece that carries a count or whose counted piece lies elsewhere), absorbed is [their
+    indices in spans] and the IBAN is one [IBAN] span over them, so it covers every character they hid; else
+    absorbed is None and pieces is [(start, end, counted)], each stretch of the IBAN those spans left showing, from
+    its first letter or digit to its last, the first counted; with no stretch showing, carrier is the index of the first span overlapping it, the
+    one its count rides on (an IBAN found is counted once whatever hides it, so a re-scan's span that reaches over it
+    never takes its count away), else None."""
     ibans = _iban_spans(text)
     if not ibans:
         return []
@@ -1791,7 +1824,7 @@ def _iban_plan(text, spans):
             return all(j in inside for j in wholes.get((ts, te), ()))
 
         if all(goes(i) for i in inside):
-            out.append((s, e, list(inside), []))
+            out.append((s, e, list(inside), [], None))
             continue
         pieces, pos = [], s
         for ts, te in [spans[i][:2] for i in inside] + [(e, e)]:
@@ -1800,7 +1833,7 @@ def _iban_plan(text, spans):
             if m:
                 pieces.append((pos + m.start(), pos + m.end(), not pieces))
             pos = max(pos, te)
-        out.append((s, e, None, pieces))
+        out.append((s, e, None, pieces, None if pieces else inside[0]))
     return out
 
 
@@ -1810,8 +1843,17 @@ def _with_ibans(text, spans):
     plan = _iban_plan(text, spans)
     if not plan:
         return spans
-    drop, added = set(), []
-    for s, e, absorbed, pieces in plan:
+    drop, added, spans = set(), [], list(spans)
+    for s, e, absorbed, pieces, carrier in plan:
+        if carrier is not None:  # nothing of it shows: its count rides on the span hiding its start
+            cs, ce, ck, ct = spans[carrier]
+            if isinstance(ct, _Piece):
+                had = ct.extra if isinstance(ct.extra, tuple) else ((ct.extra,) if ct.extra else ())
+                ct = _Piece(str(ct), ct.whole, ct.counted, had + ("iban",))
+            else:
+                ct = _Piece(ct, (cs, ce), True, ("iban",))
+            spans[carrier] = (cs, ce, ck, ct)
+            continue
         if absorbed is not None:
             drop.update(absorbed)
             added.append((s, e, "iban", TAGS["iban"]))

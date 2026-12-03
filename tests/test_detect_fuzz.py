@@ -204,12 +204,12 @@ def _odd_misread(rng, prefixed):
 IBAN_LAYOUTS = [("GB", "aaaa" + "n" * 14), ("DE", "n" * 18), ("FR", "n" * 10 + "c" * 11 + "nn"),
                 ("NL", "aaaa" + "n" * 10), ("BE", "n" * 12), ("ES", "n" * 20), ("IT", "a" + "n" * 10 + "c" * 12),
                 ("NO", "n" * 11), ("CH", "n" * 5 + "c" * 12), ("PL", "n" * 24)]
-IBAN_SEPS = ["", "", " ", "-", "\u00a0"]
+IBAN_SEPS = ["", "", " ", " ", "-", "\u00a0", "\t", ".", "/", "\u2009", "\u202f"]
 
 
 def _iban(rng):
-    """(text, start, length): an IBAN that passes mod-97, compact or grouped by 4, upper case, or lower case after
-    an IBAN label."""
+    """(text, start, length): an IBAN that passes mod-97, compact or grouped by 4 (one separator throughout, maybe
+    one line break at a group's end), upper case, or lower case after an IBAN label."""
     country, layout = rng.choice(IBAN_LAYOUTS)
     pick = {"a": "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "n": "0123456789", "c": "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"}
     bban = "".join(rng.choice(pick[c]) for c in layout)
@@ -218,7 +218,11 @@ def _iban(rng):
     assert detect.iban_ok(value), value
     sep = rng.choice(IBAN_SEPS)
     if sep:
-        value = sep.join(value[i:i + 4] for i in range(0, len(value), 4))
+        groups = [value[i:i + 4] for i in range(0, len(value), 4)]
+        value = sep.join(groups)
+        if rng.random() < 0.2:  # wrapped across a line at one group's end
+            k = rng.randrange(1, len(groups))
+            value = sep.join(groups[:k]) + rng.choice(["\n", "\r\n", " \n  "]) + sep.join(groups[k:])
     head = rng.choice(["", "IBAN ", "IBAN: "])
     if head and rng.random() < 0.3:
         value = value.lower()
@@ -455,7 +459,7 @@ def test_cases_plant_what_they_say():
             elif kind == "email":
                 assert "@" in v, (index, v)
             elif kind == "iban":
-                assert detect.iban_ok(re.sub(r"[ \u00a0-]", "", v)), (index, v)
+                assert detect.iban_ok(re.sub(r"[\s./-]", "", v)), (index, v)
             else:
                 assert len(re.sub(r"\D", "", v)) >= 10, (index, v)
 
