@@ -209,7 +209,8 @@ IBAN_SEPS = ["", "", " ", " ", "-", "\u00a0", "\t", ".", "/", "\u2009", "\u202f"
 
 def _iban(rng):
     """(text, start, length): an IBAN that passes mod-97, compact or grouped by 4 (one separator throughout, maybe
-    one line break at a group's end), upper case, or lower case after an IBAN label."""
+    one line break at a group's end), upper case; after an IBAN label, maybe lower case, or in groups of any size
+    split by column gaps and line breaks (no blank line)."""
     country, layout = rng.choice(IBAN_LAYOUTS)
     pick = {"a": "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "n": "0123456789", "c": "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"}
     bban = "".join(rng.choice(pick[c]) for c in layout)
@@ -224,6 +225,11 @@ def _iban(rng):
             k = rng.randrange(1, len(groups))
             value = sep.join(groups[:k]) + rng.choice(["\n", "\r\n", " \n  "]) + sep.join(groups[k:])
     head = rng.choice(["", "IBAN ", "IBAN: "])
+    if head and rng.random() < 0.3:  # after a label, groups of any size split by column gaps and line breaks
+        compact = re.sub(r"[\s./-]", "", value)
+        cuts = sorted(rng.sample(range(4, len(compact)), rng.randint(1, 5)))  # its first four stay together
+        parts = [compact[a:b] for a, b in zip([0] + cuts, cuts + [len(compact)])]
+        value = parts[0] + "".join(rng.choice(["  ", "   ", "\t", "\n", "\n  ", "\r\n"]) + p for p in parts[1:])
     if head and rng.random() < 0.3:
         value = value.lower()
     return head + value, len(head), len(value)

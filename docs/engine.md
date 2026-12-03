@@ -240,19 +240,25 @@ Read these before trusting it:
   32`, `GB82.WEST.1234...`), with at most one line break at a group's end (`GB82 WEST 1234` then `5698 7654 32` on
   the next line), in upper case. Right after an `IBAN` label (up to 12 characters before it, on its line: `IBAN
   number: `, `IBAN (EUR): `) any case is taken, and a letter may be glued to either end (`IBAN: RefDE12...`, `IBAN
-  DE12...x`). The tag shows no characters. A grouped run longer than the country's length is cut to it (`DE89 3704
-  0044 0532 0130 00 1234` keeps the `1234`). It is found after everything else and takes the place of the spans
-  inside it (the `[NUMBER]` the long digit run made, an account or member ID label's value), whose counts go with
-  them, so it covers every character they hid; a span that runs past either end of it, or a held one, stays, and
-  the rest of the IBAN still showing is hidden as `[IBAN]` (`GB82 WEST 1234 5698 7654 32@example.com` gives `[IBAN]
-  [NUMBER] [EMAIL]`). Every IBAN found counts once, however it is hidden: one a held or other span hides whole
-  (`password: GB82WEST...` gives `[SECRET]`, counts `password 1, iban 1`) has its count ride on that span, so a
-  re-scan's span reaching over it never takes the count away. Not found: a country missing from the table, mixed
-  separators, column gaps, a compact IBAN broken across lines or one broken at more than one line or mid-group, a
-  letter glued to it or lower case with no label (`RefDE12...`: its digits are still a long number, the country
-  code and check digits show), a digit glued to it, and a failing check digit. Names are not detected at all. Other
-  layouts, other countries' formats (national account numbers, other than IBANs) and numbers broken up by OCR
-  errors slip through.
+  DE12...x`), and its groups may be any size with any whitespace between them: column gaps, tabs and line breaks,
+  any number of them, but not a blank line (`IBAN: DE89 3704 0044  0532 0130 00`, `IBAN DE8937 0400 4405 3201
+  3000`, the groups on three lines); it ends at its country's length and must pass mod-97 there. The tag shows no
+  characters. A grouped run longer than the country's length is cut to it (`DE89 3704 0044 0532 0130 00 1234` keeps
+  the `1234`). It is found after everything else and takes the place of the spans inside it (the `[NUMBER]` the
+  long digit run made, an account or member ID label's value), whose counts go with them, so it covers every
+  character they hid; a span that runs past either end of it, or a held one, stays, and the rest of the IBAN still
+  showing is hidden as `[IBAN]` (`GB82 WEST 1234 5698 7654 32@example.com` gives `[IBAN] [NUMBER] [EMAIL]`). Every
+  IBAN found counts once, however it is hidden: one a held or other span hides whole (`password: GB82WEST...` gives
+  `[SECRET]`, counts `password 1, iban 1`) has its count ride on that span, so a re-scan's span reaching over it
+  never takes the count away. A value dropped by `fields` on such a span counts both kinds too, and `fields
+  --labels` names both on its one line (`password+iban`). The cost, accepted: an all-digit ID that starts with a
+  country code at that country's exact length passes mod-97 by chance about 1 time in 97 (`NO` and 13 digits) and
+  is hidden as an IBAN. Not found: a country missing from the table, with no label mixed separators, column gaps, a
+  compact IBAN broken across lines or one broken at more than one line or mid-group; a blank line inside one; a
+  letter glued to it or lower case with no label (`RefDE12...`, `xGB82 WEST 1234 5698 7654 32`: its digits are
+  still a long number, the country code, check digits and bank code show), a digit glued to it, and a failing check
+  digit. Names are not detected at all. Other layouts, other countries' formats (national account numbers, other
+  than IBANs) and numbers broken up by OCR errors slip through.
 - **Held kinds: secret material, never extracted.** A file with a private key, an API key, a 2FA secret or backup
   codes, a labelled password, PIN or secret, or a labelled card security code (`card-code`) is held (`scan` moves
   it to `.held/`, `extract` and `fields` refuse it); its spans show as `[SECRET]`. A card security code is 3 or 4

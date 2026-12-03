@@ -276,6 +276,9 @@ def test_many_ibans_and_long_group_runs_are_fast():
     spans, took = _timed(detect._iban_spans, run)
     assert spans == [] and took < BOUND_S
     # every start tries a line break with up to 40 blanks on each side, once: bounded, so still linear
+    loose = "\n".join("IBAN DE89 3704  0044\n" + " " * 40 + "0532 0130 0x" for _ in range(20000))
+    spans, took = _timed(detect._iban_spans, loose)  # after a label any gaps: still a few dozen characters a start
+    assert spans == [] and took < BOUND_S, f"_iban_spans took {took:.1f}s"
     gaps = "".join("GB82 WEST" + " " * 40 + "\n" + " " * 40 for _ in range(20000))
     spans, took = _timed(detect._iban_spans, gaps)
     assert spans == [] and took < BOUND_S, f"_iban_spans took {took:.1f}s"

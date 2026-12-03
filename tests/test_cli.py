@@ -585,3 +585,20 @@ def test_labels_names_only_known_mail_headers():
     assert tasks.mail_header_of(lines, 4) is None  # past the blank line: body, not headers
     assert tasks.mail_header_of(["FROM: shop@example.com"], 0) == "FROM"  # matched without regard to case
 
+
+
+def test_labels_names_an_iban_a_span_carries(rec, capsys):
+    """An IBAN an e-mail address runs on from: one span, at its place, named email+iban (scan counts both)."""
+    iban = "GB82WEST12345698765432"  # the IBAN registry's published example, not a real account
+    drop(rec, "wire.txt", f"Example Co\nRef {iban}@example.com\nAmount due $5.00\n")
+    assert run(["fields", "--task", "invoice", "--labels", "inbox/wire.txt"]) == 0
+    out = capsys.readouterr().out
+    hits = _hit_lines(out)
+    assert len(hits) == 1 and " line 2 col 5: detector email+iban after " in hits[0], hits
+    assert _no_digits_but_place_and_length(hits) and iban not in out and "WEST" not in out, hits
+
+
+def test_labels_hits_names_carried_kinds_and_keeps_others():
+    spans = detect.find_spans("password: GB82WEST12345698765432 and " + CARD)
+    assert tasks.labels_hits(spans)[0] == (0, 32, "password+iban")
+    assert tasks.labels_hits(spans)[1][2] == "card"

@@ -1065,3 +1065,44 @@ def test_count_drop_counts_once_per_key_and_every_time_without_one():
     for key in ((1, 0, 5), (1, 0, 5), None, None):
         fx.count_drop(dropped, seen, key, "account")
     assert dropped == {"account": 3} and seen == {(1, 0, 5)}
+
+
+# An IBAN another span hid whole (an e-mail address running on from it; a password's value, though a held file never
+# reaches extraction) rides on that span as a tuple extra (detect._with_ibans): scan counts both, and so does a value
+# dropped on that span. IBAN: the IBAN registry's published example, not a real account.
+IBAN_MAIL = "GB82WEST12345698765432@example.com"
+
+
+def test_drop_key_names_an_iban_a_span_carries():
+    spans = detect.find_spans(f"Ref {IBAN_MAIL}")
+    assert detect.counts(spans) == {"email": 1, "iban": 1}
+    ((s, e, _, _),) = spans
+    assert fx.drop_key(1, (s + 2, s + 9), spans) == ((1, s, e), ("email", "iban"))
+    dropped, seen = {}, set()
+    for _ in range(2):  # two candidates on the one hidden value: counted once, both kinds, as scan counts them
+        fx.count_drop(dropped, seen, *fx.drop_key(1, (s, e), spans))
+    assert dropped == {"email": 1, "iban": 1} and seen == {(1, s, e)}
+    held = detect.find_spans("password: GB82WEST12345698765432")
+    assert fx.drop_key(1, (12, 20), held) == ((1, 0, 32), ("password", "iban"))
+
+
+def test_an_offered_value_on_a_carrying_span_drops_both_kinds():
+    text = f"Ref   {IBAN_MAIL}\n"
+    spans = detect.find_spans(text)
+    ex = fx.Extraction(_one("ref", ["ref"]), pages=[(1, text)])
+    ex.offer("g", None, None, "v", "ref", "GB82WEST1234", 1, "Ref", "x", (6, 18), spans=spans)
+    assert ex.records() == [] and ex.dropped == detect.counts(spans) == {"email": 1, "iban": 1}
+
+
+def test_value_drop_key_names_an_iban_a_span_carries():
+    text = f"Ref {IBAN_MAIL}"
+    ((s, e, _, _),) = detect.find_spans(text)
+    assert fx.value_drop_key([(1, text)], 1, IBAN_MAIL, "email") == ((1, s, e), ("email", "iban"))
+
+
+def test_count_drop_counts_each_kind_of_a_tuple_once():
+    dropped, seen = {}, set()
+    fx.count_drop(dropped, seen, (1, 0, 5), ("password", "iban"))
+    fx.count_drop(dropped, seen, (1, 0, 5), ("password", "iban"))
+    fx.count_drop(dropped, seen, None, ("email", "iban", "iban"))  # an address over two IBANs
+    assert dropped == {"password": 1, "iban": 3, "email": 1}
