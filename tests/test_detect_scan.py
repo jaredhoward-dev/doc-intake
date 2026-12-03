@@ -1794,7 +1794,6 @@ def test_labelled_card_security_code_is_hidden_and_held(text, want, counted):
     "Name   CVV\nJ Doe  x          123",  # a cell outside the label's columns
     # a label's line that isn't a header for the figures below it: prose with a digit, a figure off the label's
     # columns, cells too short to be a code, a pipe table's row holding the word
-    "Total CVV 5 items\n 100  200",
     "Please enter your CVV below\n  x  123",
     "Please enter your CVV below",
     "Item   CVV\nwidget   12   9",
@@ -1803,6 +1802,103 @@ def test_labelled_card_security_code_is_hidden_and_held(text, want, counted):
 def test_card_security_code_false_positives_stay(text):
     red, c = detect.redact(text)
     assert "card-code" not in c and "card-code" not in detect.counts(detect.find_spans(text)), (text, c)
+
+
+# Round 15's card-code behaviour (887ad68), pinned: each table, label and next-line shape the reviews raised, with
+# the spans 887ad68 hid as card-code (computed from that commit's detect.py) and today's output. Every character it
+# hid stays hidden (_card_codes takes the union with its table rule, _card_codes_r15_table). Accepted false
+# positives among them, hidden and held as in round 15: Total CVV 5 items over a figure, Total    CVV over two,
+# and a figure after a card on the line below a CVV mention (Note CVV not stored).
+@pytest.mark.parametrize("text, want, counted, r15", [
+    ('Name CVV Exp Page 2\n  Bob 456 12/30',
+     'Name CVV Exp Page 2\n  Bob [SECRET] 12/30', {'card-code': 1}, [(26, 29)]),
+    ('Name   CVV   Exp\nJ Doe  123   12/30',
+     'Name   CVV   Exp\nJ Doe  [SECRET]   12/30', {'card-code': 1}, [(24, 27)]),
+    ('Name   CID   Exp\nJ Doe  1234  12/30',
+     'Name   CID   Exp\nJ Doe  [SECRET]  12/30', {'card-code': 1}, [(24, 28)]),
+    ('Visa    CVV\n\n  x    123',
+     'Visa    CVV\n\n  x    [SECRET]', {'card-code': 1}, [(20, 23)]),
+    ('Name CVV Exp\nJ Doe 123 456 789',
+     'Name CVV Exp\nJ Doe [SECRET] [SECRET] 789', {'card-code': 2}, [(19, 22), (23, 26)]),
+    ('Total CVV 5 items\n 100  200',
+     'Total CVV 5 items\n [SECRET]  [SECRET]', {'card-code': 2}, [(19, 22), (24, 27)]),
+    ('Total CVV 5 items\nAmount 123',
+     'Total CVV 5 items\nAmount [SECRET]', {'card-code': 1}, [(25, 28)]),
+    ('Total    CVV\n 100    200',
+     'Total    CVV\n [SECRET]    [SECRET]', {'card-code': 2}, [(14, 17)]),
+    ('Name    CVV\nJohn    123    456',
+     'Name    CVV\nJohn    [SECRET]    456', {'card-code': 1}, [(20, 23)]),
+    ('Visa card    CVV\n123    7',
+     'Visa card    CVV\n[SECRET]    7', {'card-code': 1}, [(17, 20)]),
+    ('Card ending 1111    CVV\n123    $45.00',
+     'Card ending 1111    CVV\n[SECRET]    $45.00', {'card-code': 1}, [(24, 27)]),
+    ('Card holder  CID\n1234   99',
+     'Card holder  CID\n[SECRET]   99', {'card-code': 1}, [(17, 21)]),
+    ('Receipt\nVisa CVV\nAuth 1234',
+     'Receipt\nVisa CVV\nAuth [SECRET]', {'card-code': 1}, [(22, 26)]),
+    ('Visa    CVV\nVisa    123',
+     'Visa    CVV\nVisa    [SECRET]', {'card-code': 1}, [(20, 23)]),
+    ('Cardholder   CVV\nJ Doe   123',
+     'Cardholder   CVV\nJ Doe   [SECRET]', {'card-code': 1}, [(25, 28)]),
+    ('Card  CVV\n4111111111111111   123',
+     'Card  CVV\n[CARD-last4:1111]   [SECRET]', {'card': 1, 'card-code': 1}, []),
+    ('Card CVV\n4111111111111111 123',
+     'Card CVV\n[CARD-last4:1111] [SECRET]', {'card': 1, 'card-code': 1}, []),
+    ('Card number  CVV\n4111 1111 1111 1111  123',
+     'Card number  CVV\n[CARD-last4:1111]  [SECRET]', {'card': 1, 'card-code': 1}, []),
+    ('Name   CVV   Exp     Page 2\nJ Doe  123   12/30',
+     'Name   CVV   Exp     Page 2\nJ Doe  [SECRET]   12/30', {'card-code': 1}, [(35, 38)]),
+    ('Name CVV Exp\nJ Doe 123 12/30',
+     'Name CVV Exp\nJ Doe [SECRET] 12/30', {'card-code': 1}, [(19, 22)]),
+    ('Name   CVV   Exp\nJ Doe  123 456  12/30',
+     'Name   CVV   Exp\nJ Doe  [SECRET] [SECRET]  12/30', {'card-code': 2}, [(24, 27), (28, 31)]),
+    ('Name\tCVV2/CVC2\tExp\nJ Doe\t123\t12/30',
+     'Name\tCVV2/CVC2\tExp\nJ Doe\t[SECRET]\t12/30', {'card-code': 1}, [(25, 28)]),
+    ('| Name | CVV | Exp |\n| J Doe | 123 | 12/30 |',
+     '| Name | CVV | Exp |\n| J Doe | [SECRET] | 12/30 |', {'card-code': 1}, [(31, 34)]),
+    ('| Card | CVV |\n|---|---|\n| 4111111111111111 | 123 |',
+     '| Card | CVV |\n|---|---|\n| [CARD-last4:1111] | [SECRET] |', {'card': 1, 'card-code': 1}, []),
+    ('Name   CVV   Exp\n\n\n  Bob  123  12/30',
+     'Name   CVV   Exp\n\n\n  Bob  [SECRET]  12/30', {'card-code': 1}, [(26, 29)]),
+    ('Visa    CVV\nVisa    123 x 5',
+     'Visa    CVV\nVisa    [SECRET] x 5', {'card-code': 1}, [(20, 23)]),
+    ('Visa   Qty   CVV\nVisa   5   123',
+     'Visa   Qty   CVV\nVisa   5   [SECRET]', {'card-code': 1}, [(28, 31)]),
+    ('Name   CVV   Exp\nBob   123   456',
+     'Name   CVV   Exp\nBob   [SECRET]   [SECRET]', {'card-code': 2}, [(23, 26), (29, 32)]),
+    ('Please verify CVV\nCard 123 5 items',
+     'Please verify CVV\nCard 123 5 items', {}, []),
+    ('Cardholder CVV Expiry\nBob 123 12/30',
+     'Cardholder CVV Expiry\nBob 123 12/30', {}, []),
+    ('Card Name   Billing   CVV\nBob  Main  123',
+     'Card Name   Billing   CVV\nBob  Main  123', {}, []),
+    ('CVV\n123',
+     'CVV\n[SECRET]', {'card-code': 1}, [(4, 7)]),
+    ('Visa    CVV\n123   12/30',
+     'Visa    CVV\n[SECRET]   12/30', {'card-code': 1}, [(12, 15)]),
+    ('CVV: 123',
+     'CVV: [SECRET]', {'card-code': 1}, [(5, 8)]),
+    ('CVV2/CVC2 0514\nx) 4111111111111111, .) Ref 0941 - 5013',
+     'CVV2/CVC2 [SECRET]\nx) [CARD-last4:1111], .) Ref 0941 - 5013', {'card': 1, 'card-code': 1}, [(10, 14)]),
+    ('Note CVV not stored\nVisa 4111111111111111 auth 4821',
+     'Note CVV not stored\nVisa [CARD-last4:1111] auth [SECRET]', {'card': 1, 'card-code': 1}, []),
+    ('Item   CVV\nwidget   12   9',
+     'Item   CVV\nwidget   12   9', {}, []),
+    ('Please enter your CVV below\n  x  123',
+     'Please enter your CVV below\n  x  123', {}, []),
+    ('Caller  CID\nJ Doe   1234',
+     'Caller  CID\nJ Doe   1234', {}, []),
+    ('| Item | Qty | Price |\n| CVV cable | 123 | 4.99 |',
+     '| Item | Qty | Price |\n| CVV cable | 123 | 4.99 |', {}, []),
+])
+def test_card_codes_hide_at_least_what_round_15_hid(text, want, counted, r15):
+    red, c = detect.redact(text)
+    spans = detect.find_spans(text)
+    assert red == want, red
+    assert c == counted == detect.counts(spans), (c, counted)
+    codes = {k for s, e, kind, _ in spans if kind == "card-code" for k in range(s, e)}
+    assert all(k in codes for s, e in r15 for k in range(s, e)), (text, r15, red)
+    assert detect.has_credentials(c) == bool(counted.get("card-code"))
 
 
 def test_card_security_code_inside_another_span_is_not_counted_twice():
