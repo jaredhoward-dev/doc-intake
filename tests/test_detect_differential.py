@@ -32,7 +32,10 @@ PIECES = SSNS + [ITIN, _ssn("666", "45", "6789"), "4111-1111-1111-1111", "411111
           "GB82 WEST-1234 5698.7654 32", "DE89  3704  0044  0532  0130  00", "GB82WEST1234\n5698765432",
           "GB82 WEST 12\n34 5698 7654 32",
           # an amount after a mixed-gap IBAN
-          "GB82 WEST-1234 5698.7654 32 250.00", "DE89 3704-0044 0532.0130 00 1234"]
+          "GB82 WEST-1234 5698.7654 32 250.00", "DE89 3704-0044 0532.0130 00 1234",
+          # dotted short runs and card codes split any way, also under a label's value
+          "4111.1111.1111.12", "No.4111.1111.1111.1", "3600.000000.0001",
+          "CVV: 123 4", "CVV 12 3", "CVV1 2 3", "CVV: 1-2-3", "Card CID 12 34", "CVV: 123"]
 LABELS = ["IBAN: ", "Account: ", "Acct # ", "SSN: ", "SSN ", "TIN: ", "Social Security Number: ", "Driver license ",
           "DL ",
           "DOB: ", "EIN ", "Phone ", "Card ", "Ref ", "Member ID ", "someone", "Password: ", "Client secret: ",

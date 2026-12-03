@@ -1024,13 +1024,61 @@ def _spans_before_ibans(text):
                                 for a, z, c in rest])
         covered = _Spans((s, e) for s, e, _, _ in spans)
     codes = _code_rest(text, lambda k: not covered.overlapping(k, k + 1))
-    if not codes:
+    if codes:
+        out, first = [], None
+        for a, z, c in codes:
+            first = (a, z) if c else first
+            out.append((a, z, "card-code", _tag("card-code") if c else _Piece(_tag("card-code"), first, False)))
+        spans = sorted(spans + out)
+    return _with_carried(spans, _carried(text, spans))
+
+
+# the kinds of span that keep a value found after redact's passes from being counted again (_carried): its own, and
+# for a card code, a value its digits belong to (a card or number run a table token sits in, an e-mail address's
+# local part: cvv 123@example.com is the address)
+_CARRY_SAME = {"card-code": ("card-code", "card", "long-number", "email"), "card": ("card", "long-number"),
+               "long-number": ("card", "long-number")}
+
+
+def _carried(text, spans):
+    """[(index in spans, kind)]: each value found after redact's passes (a card security code, _card_codes; an
+    odd-separator card or misread number, _odd_cards) whose letters and digits spans hide whole with no span of its
+    own kind on it (_CARRY_SAME) (an address label's value reaching over CVV: 123, a re-scan's span over a dotted misread card):
+    its count rides on the span hiding its first digit, so a held code still holds its file and no count is lost.
+    spans: sorted, non-overlapping."""
+    found = [(s, e, "card-code") for s, e in _card_codes(text)]
+    found += [(s, e, k) for s, e, k, _ in _odd_cards(text)]
+    if not found:
+        return []
+    starts, ends = [s for s, _, _, _ in spans], [e for _, e, _, _ in spans]
+    out = []
+    for vs, ve, kind in sorted(found):
+        inside = range(bisect.bisect_right(ends, vs), bisect.bisect_left(starts, ve))
+        if not inside or any(spans[i][2] in _CARRY_SAME[kind] for i in inside):
+            continue
+        cover = _Spans(spans[i][:2] for i in inside)
+        chars = [k for k in range(vs, ve) if text[k].isalnum()]
+        if chars and all(cover.overlapping(k, k + 1) for k in chars):
+            first = chars[0]
+            out.append((next(i for i in inside if spans[i][0] <= first < spans[i][1]), kind))
+    return out
+
+
+def _with_carried(spans, carried):
+    """spans with each carried kind (_carried: [(index, kind)]) added to its span's tag as a tuple extra, as an IBAN
+    another span hid whole rides on it (_with_ibans): counts() counts it once."""
+    if not carried:
         return spans
-    out, first = [], None
-    for a, z, c in codes:
-        first = (a, z) if c else first
-        out.append((a, z, "card-code", _tag("card-code") if c else _Piece(_tag("card-code"), first, False)))
-    return sorted(spans + out)
+    spans = list(spans)
+    for i, kind in carried:
+        cs, ce, ck, ct = spans[i]
+        if isinstance(ct, _Piece):
+            had = ct.extra if isinstance(ct.extra, tuple) else ((ct.extra,) if ct.extra else ())
+            ct = _Piece(str(ct), ct.whole, ct.counted, had + (kind,))
+        else:
+            ct = _Piece(ct, (cs, ce), True, (kind,))
+        spans[i] = (cs, ce, ck, ct)
+    return spans
 
 
 def _with_odd_cards(text, spans, glued):
@@ -1622,10 +1670,16 @@ def _redact_map(text, max_passes=3):
                 new.append(c)
         out = new
         kept = [o for o in kept if o in kept_at]
+    # a card code or odd-separator value other spans hid whole: counted once, as find_spans carries it (_carried)
+    pre = None
+    if any((cs, ce) not in seen for cs, ce, _, _ in cards) or \
+            sum(c for _, _, c in codes) < len(_card_codes(text)):
+        pre = _spans_before_ibans(text)
+        total.update(k for _, _, _, t in pre if isinstance(getattr(t, "extra", None), tuple) for k in t.extra)
     # last, each IBAN, as find_spans hides it (_iban_plan, on the spans find_spans has before it): one [IBAN] in place
     # of everything between the characters left showing around it, or each stretch of it still showing
     if _IBAN.search(text) and _iban_spans(text):
-        pre = _spans_before_ibans(text)
+        pre = pre if pre is not None else _spans_before_ibans(text)
         plan = _iban_plan(text, pre)
         if plan:
             out, kept = _redact_ibans(plan, out, kept, kept_at)
@@ -1887,8 +1941,9 @@ def _header_row(line):
 
 def _code_rest(text, shows):
     """[(start, end, counted)]: the digits of each card security code (_card_codes) left showing (shows(position)),
-    hidden as a card-code, which is held; each code counts once, on its first stretch. A code another span hid whole
-    (an e-mail address's local part) adds nothing."""
+    hidden as a card-code, which is held; each code counts once, on its first stretch. A code other spans hid whole
+    (an address label's value, an e-mail address's local part) adds nothing here: its count rides on the span that
+    hid it (_carried)."""
     out = []
     for cs, ce in _card_codes(text):
         counted, k = False, cs

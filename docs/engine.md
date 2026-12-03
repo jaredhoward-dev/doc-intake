@@ -242,6 +242,8 @@ Read these before trusting it:
   hidden as `[NUMBER]` (`4111.1111.1111.2`, `4111.1111.1111.12`, `5111.1111.1111.1`). Not found: a dotted 12-digit
   4.4.4 run (no card is that short; spaced, it stays too) and a dotted run without a prefix (`2024.1234.5678.9`),
   which the spaced and dashed forms hide: dotted digits are dates, versions and build numbers more often than not.
+  A card or number in those separators, or such a dotted run, that another value hides whole (an address label's
+  value reaching over it) keeps its count, riding on that value's span.
   An IBAN (a country code, 2 check digits and 11 to 30 letters and digits) is hidden whole as `[IBAN]`, kind
   `iban`, counted once, when its length is its country's (the IBAN registry's table) and it passes the ISO 13616
   mod-97 check (check digits 02 to 98): compact (`GB82WEST12345698765432`) or in groups of 4 split by one space,
@@ -300,6 +302,10 @@ Read these before trusting it:
   123 4 items`). Not found: a code whose label and digits share no gap rule (`Security code123`, glued to a
   label other than CVV, CVC, CAV2, CID or CSC). `CVV`,
   `CVV2`, `CVC`, `CVC2`, `CAV2`, `card security code` and `card verification value`, `code` or `number` hold always.
+  A code another value hides whole (`Address: 12 Main St CVV: 123`, the address label's value reaching over it) is
+  still counted and holds its file: its count rides on that value's span, as an IBAN's does, and `fields --labels`
+  names both (`address+card-code`); not when its digits are part of a card, a number run or an e-mail address
+  (`cvv 123@example.com` is the address).
   `CID`, `CSC` and a bare `security code` hold only with a card cue within 60 characters: `card`, `cardholder`,
   `Visa`, `Mastercard`, `Amex`, `American Express`, `Discover card`
   (or `Discover` beside `card` or `network`), `exp`, `expiry`, `expires` (not `expires in`), `valid thru`, `PAN`, or

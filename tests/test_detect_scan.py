@@ -15,7 +15,7 @@ from collections import Counter
 import pytest
 
 import host
-from doc_intake import detect, fingerprints, places, reader, tasks
+from doc_intake import detect, fields, fingerprints, places, reader, tasks
 from doc_intake.config import CFG
 from doc_intake.places import DocError
 from helpers import ACCOUNT, CARD, CARD_SPACED, EIN, FAKES, IBAN, MBI, ROUTING, SSN, drop, inbox, mode, run
@@ -759,6 +759,7 @@ def test_redaction_leaves_no_fake_value():
     ("Card ending 1111\nCVV: 123\n", "CVV: 123"),  # a card security code alone holds the file, as a PIN does
     ("Card ending 1111\nCVV482\n", "CVV482"),  # glued to its label
     ("Card ending 1111\nCVC: 4 8 2 1\n", "4 8 2 1"),  # split by single spaces
+    ("Address: 12 Main St CVV: 123\n", "123"),  # hidden inside an address label's value: still held
 ])
 def test_scan_holds_credentials(rec, capsys, body, value):
     drop(rec, "logins.txt", body)
@@ -2320,3 +2321,29 @@ def test_a_letter_glued_before_a_spaced_iban_hides_its_digits_as_a_compact_one()
     for text in ("xGB82 WEST 1234 5698 7654 32", "xGB82WEST12345698765432"):
         red, c = detect.redact(text)
         assert c == {"long-number": 1} and "1234" not in red and "5698" not in red, red
+
+
+@pytest.mark.parametrize("text, counted", [
+    # a value found after redact's passes that another span hid whole keeps its count, riding on that span
+    ("Address: 12 Main St CVV: 123", {"address": 1, "card-code": 1}),
+    ("Address: 12 Main St 4111.1111.1111.12", {"address": 1, "long-number": 1}),
+    ("Address: 12 Main St 4111/1111/1111/1111", {"address": 1, "card": 1}),
+    ("Address: 3600.000000.0001.GB82 WEST-1234 5698.7654 32 250.00 DL 123456789-end",
+     {"address": 1, "long-number": 1, "iban": 1, "drivers-license": 1}),
+])
+def test_value_hidden_inside_another_span_keeps_its_count(text, counted):
+    red, c = detect.redact(text)
+    assert c == counted and detect.counts(detect.find_spans(text)) == c, (red, c)
+    assert not re.search(r"\d", red), red
+    assert detect.has_credentials(c) == ("card-code" in counted)
+
+
+def test_code_inside_an_address_holds_and_fields_names_both_kinds():
+    spans = detect.find_spans("Address: 12 Main St CVV: 123")
+    carriers = [t for _, _, _, t in spans if isinstance(getattr(t, "extra", None), tuple)]
+    assert len(carriers) == 1 and carriers[0].extra == ("card-code",)
+    key = fields.drop_key(0, (spans[0][0], spans[0][1]), spans)
+    assert key[1] == ("address", "card-code"), key
+    dropped, seen = Counter(), set()
+    fields.count_drop(dropped, seen, *key)
+    assert dropped == Counter({"address": 1, "card-code": 1})
