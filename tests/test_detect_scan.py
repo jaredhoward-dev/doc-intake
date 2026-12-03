@@ -1556,6 +1556,7 @@ def test_an_account_value_that_is_a_split_ssn_shows_no_digits():
     f"{_SA}-{_SG} {_SS}",
     "Ref 000 12 3456", "Ref 666 12 3456", "Ref 123 00 4567", "Ref 123 45 0000", "Ref 912 10 1234",  # invalid
     "Tel 520 555 0142",                # 3-3-4: a phone number
+    f"ID 12345 {_SA} {_SG} {_SS}",     # a bare number showing beside it: accepted, it stays
 ])
 def test_split_shapes_that_are_no_ssn_stay(text):
     red, c = detect.redact(text)
@@ -1563,9 +1564,10 @@ def test_split_shapes_that_are_no_ssn_stay(text):
     assert not any(k in ("ssn", "itin") for _, _, k, _ in detect.find_spans(text)), text
 
 
-@pytest.mark.parametrize("text", ["Version 123.45.6789", "Qty 123 45 6789", "Ref 123/45/6789"])
+@pytest.mark.parametrize("text", ["Version 123.45.6789", "Qty 123 45 6789", "Ref 123/45/6789", "Amt 123.45.6789",
+                                  "Qty 123 45 6789 pcs", f"Total {_SA}.{_SG}.{_SS}"])
 def test_a_valid_split_shape_in_other_text_is_hidden_as_an_ssn(text):
-    # the cost, accepted: a version string or a row of quantities in a valid 3-2-4 split reads as an SSN
+    # the cost, accepted: a version string, an amount or a row of quantities in a valid 3-2-4 split reads as an SSN
     red = _split_hidden_and_agree(text, {"ssn": 1})
     assert "[SSN]" in red and "6789" not in red, red
 
@@ -1655,3 +1657,29 @@ def test_ssn_tag_read_as_a_label_counts_no_second_ssn():
     red, c = detect.redact(text)
     assert not re.search(r"\d", red.replace("SSN", "")), red
     assert c == detect.counts(detect.find_spans(text)) == {"ssn": 2, "long-number": 2}, c
+
+
+@pytest.mark.parametrize("text, want, counted", [
+    # a neighbour another value hides doesn't block a split SSN: a license, a card, another split SSN, a dashed SSN
+    (f"DL 1234567 {_SA} {_SG} {_SS} DL 7654321", "DL [DRIVERS-LICENSE] [SSN] DL [DRIVERS-LICENSE]",
+     {"drivers-license": 2, "ssn": 1}),
+    (f"Acct 4111 1111 1111 1111 {_SA} {_SG} {_SS}", "Acct [CARD-last4:1111] [SSN]", {"card": 1, "ssn": 1}),
+    (f"{_SA} {_SG} {_SS} {_SA} {_SG} {_SS}", "[SSN] [SSN]", {"ssn": 2}),
+    (f"{_SA} {_SG} {_SS}-{SSN}", "[SSN]-[SSN]", {"ssn": 2}),
+    # nor does a token holding other characters: a date, a time
+    (f"Date 2030-01-05 {_SA} {_SG} {_SS}", "Date 2030-01-05 [SSN]", {"ssn": 1}),
+    (f"Time 12:34:56 {_SA} {_SG} {_SS}", "Time 12:34:56 [SSN]", {"ssn": 1}),
+])
+def test_a_split_ssn_beside_a_hidden_value_or_a_date_is_hidden(text, want, counted):
+    red = _split_hidden_and_agree(text, counted)
+    assert red == want, red
+
+
+@pytest.mark.parametrize("text, want", [
+    ("DL 1234567 DL 7654321", {"drivers-license": 2}),
+    ("EIN 12 3456789 EIN 98 7654321", {"ein": 2}),
+    ("Acct 4111111111111111 Acct 9876543210", {"card": 1, "account": 1}),
+])
+def test_two_labelled_values_survive_the_re_scan(text, want):
+    # redact's re-scans of its own output must not merge, drop or recount two distinct labelled values
+    _split_hidden_and_agree(text, want)

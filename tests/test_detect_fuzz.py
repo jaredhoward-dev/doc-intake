@@ -138,8 +138,10 @@ ROUTING_RIGHT = SAFE + ["", "x", "12", "-", "-22", "--", "- "]
 # A split SSN (one space, dot or slash, or a spaced dash, in both gaps) is hidden only when no digit group touches it,
 # so its contexts end in a character no touching gap holds: filler digits beside them can't reach the shape.
 SPLIT_GAPS = [" ", ".", "/", " - "]
-SPLIT_LEFT = ["Ref ", "SSN ", ": ", " (", "\n", "Smith ", "# ", "Qty "]
-SPLIT_RIGHT = [" end", ")", ", ", "\n", "; ", " x"]
+# A neighbour another value hides, or a token holding other characters (a date, a time), doesn't block it.
+SPLIT_LEFT = ["Ref ", "SSN ", ": ", " (", "\n", "Smith ", "# ", "Qty ", " DL 1234567 ", "Date 2030-01-05 ",
+              "Time 12:34:56 "]
+SPLIT_RIGHT = [" end", ")", ", ", "\n", "; ", " x", " DL 7654321 "]
 
 
 # Gaps a card may be written with that _CARD doesn't take (detect._odd_cards), and the plain ones it does, mixed in.

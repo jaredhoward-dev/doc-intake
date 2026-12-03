@@ -198,13 +198,17 @@ Read these before trusting it:
   Digits neither scan hides stay showing in both (`SSN: 12345-` then two dash-joined SSNs: the
   `12345-` stays).
   A valid 3-2-4 split by a single space, dot or slash, or by a spaced dash, the same in both gaps (`Ref 531 72 4086`,
-  `531.72.4086`, `531/72/4086`, `531 - 72 - 4086`), is hidden as an SSN or ITIN with no label, unless a digit, or a
-  digit group across one of those gaps, touches it (`1 531 72 4086 2`, a date or amount just before it, a phone
-  number or a table row): it would be cut out of a longer run. Mixed gaps (`531 72.4086`) and column gaps stay. The
-  cost, accepted: a version string, a row of quantities or any other number in that layout whose groups make a valid
-  SSN or ITIN (`Version 123.45.6789`, `Qty 123 45 6789`) is hidden as one and its field dropped. An EIN split by a
-  space or a dot (`12 3456789`, `12.3456789`) is hidden only a few characters after an EIN, FEIN, employer ID or
-  employer identification, or federal tax ID label, with no digit group touching it. A 9-digit number passing the
+  `531.72.4086`, `531/72/4086`, `531 - 72 - 4086`), is hidden as an SSN or ITIN with no label, unless a digit is
+  glued to it or a bare number that shows sits across one of those gaps (`1 531 72 4086 2`, `12 531 72 4086`,
+  `531 72 4086 2`, `531.72.4086.5`): it would be cut out of a longer run or a table row. A bare number is a token of
+  digits only up to whitespace; a neighbour that another value hides (a license, card or account value, another
+  SSN) or a token holding other characters (a date `2030-01-05`, a time `12:34:56`, a dashed ID) doesn't block it.
+  So `ID 12345 531 72 4086` shows: the bare `12345` beside it reads as a row. Mixed gaps (`531 72.4086`) and column
+  gaps stay. The cost, accepted: a version string, an amount, a total or a row of quantities whose groups make a
+  valid SSN or ITIN (`Version 123.45.6789`, `Amt 123.45.6789`, `Total 531.72.4086`, `Qty 123 45 6789 pcs`) is hidden
+  as one and its field dropped. An EIN split by a space or a dot (`12 3456789`, `12.3456789`) is hidden only a few
+  characters after an EIN, FEIN, employer ID or employer identification, or federal tax ID label, under the same
+  neighbour rule. A 9-digit number passing the
   ABA checksum that a dash touches (`ABA-111111118`, `111111118-`, `111111118-22`) is hidden as a routing number when
   no digit is glued to it (10 or more digits are a long number already), outside mail transport headers; so a dashed
   ID whose 9-digit part passes the prefix and checksum by chance (about 1 in 10 of those with a valid prefix) is
