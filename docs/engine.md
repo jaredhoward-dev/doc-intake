@@ -194,6 +194,19 @@ Read these before trusting it:
   find a value again inside text already hidden (a second license). This makes `find_spans` cost about what
   `redact` costs. Digits neither scan hides stay showing in both (`SSN: 12345-` then two dash-joined SSNs: the
   `12345-` stays).
+  A valid 3-2-4 split by a single space, dot or slash, or by a spaced dash, the same in both gaps (`Ref 531 72 4086`,
+  `531.72.4086`, `531/72/4086`, `531 - 72 - 4086`), is hidden as an SSN or ITIN with no label, unless a digit, or a
+  digit group across one of those gaps, touches it (`1 531 72 4086 2`, a date or amount just before it, a phone
+  number or a table row): it would be cut out of a longer run. Mixed gaps (`531 72.4086`) and column gaps stay. The
+  cost, accepted: a version string, a row of quantities or any other number in that layout whose groups make a valid
+  SSN or ITIN (`Version 123.45.6789`, `Qty 123 45 6789`) is hidden as one and its field dropped. An EIN split by a
+  space or a dot (`12 3456789`, `12.3456789`) is hidden only a few characters after an EIN, FEIN, employer ID or
+  employer identification, or federal tax ID label, with no digit group touching it. A 9-digit number passing the
+  ABA checksum that a dash touches (`ABA-111111118`, `111111118-`, `111111118-22`) is hidden as a routing number when
+  no digit is glued to it (10 or more digits are a long number already), outside mail transport headers; so a dashed
+  ID whose 9-digit part passes the prefix and checksum by chance (about 1 in 10 of those with a valid prefix) is
+  hidden as one. These are added as the lone shapes are, after redact's passes, and a card or account tag that holds
+  or runs into one shows no digits; an account label that reaches one (`Acct ABA-111111118`) hides it as the account.
   A card tag shows the last four digits only
   when they are unambiguous: when overlapping Luhn-valid stretches in one run end at different groups, or a
   19-digit card's first sixteen are a card too, the tag is a plain `[CARD]`, since the last four could belong to a

@@ -49,9 +49,16 @@ Known gaps, each with what was seen. Fake data only in any example.
   a row of IDs), and without a card label near it a card in it is found only as a whole line. So a card written
   one group per line right beside another card or other four-digit groups, with no label, shows (fuzz case
   48750 of a 50000-case run). Without the rule a list of six store numbers read as a card about 1 time in 10.
-- **A routing number a dash touches shows (found by `tests/test_detect_fuzz.py`).** A 9-digit number that passes
-  the ABA checksum is hidden only with no digit or dash on either side, so `ABA-111111118` and `Routing 111111118-`
-  come out unchanged (`redact` hides nothing). The fuzz loop keeps dashes away from its routing plants, and
-  `test_dash_touched_routing_number_shows` is a strict xfail on those two texts: fixing it turns that test into a
-  failure, to be dropped with the fix. A fix is additive (a span over a dash-touched valid routing number), so it
-  only hides more; the cost to weigh is dashed IDs whose 9-digit part passes the prefix and checksum by chance.
+- **A routing number a dash touches: fixed (found by `tests/test_detect_fuzz.py`).** A 9-digit number passing the
+  ABA checksum was hidden only with no digit or dash on either side, so `ABA-111111118` and `Routing 111111118-`
+  showed. Now a dash may touch it on either side, with no digit glued to it (`ABA-111111118-22` hides the nine
+  digits), and the fuzz loop plants routing numbers with dashes beside them. The cost: a dashed ID whose 9-digit part
+  passes the prefix and checksum by chance is hidden as a routing number (docs/engine.md, Limits). One glued to
+  other digits is part of a 10+ digit run, hidden as a long number and not counted as a routing number; one in a mail
+  transport header still shows.
+- **Split SSNs and EINs (decided: favour hiding).** A valid 3-2-4 split by one space, dot or slash, or a spaced dash,
+  the same in both gaps, is hidden as an SSN or ITIN with no label unless a digit group touches it; an EIN split by a
+  space or dot is hidden only after an EIN or federal tax ID label. The cost: a version string or a row of quantities
+  whose groups make a valid 3-2-4 (`Version 123.45.6789`, `Qty 123 45 6789`) is hidden as an SSN and its field
+  dropped. Still showing: mixed gaps (`531 72.4086`), column gaps, a split shape a digit group touches
+  (`1 531 72 4086 2`), and an unlabelled split EIN.
