@@ -10,8 +10,9 @@ each in a context the detectors promise to hide it in (docs/engine.md, Limits). 
 3. every digit the frozen round-5 detector (tests/_detect_r5.py) hid, through find_spans or redact, stays hidden;
 4. nothing raises, and a case takes well under a second;
 5. find_spans counts what redact counts, kind by kind;
-6. a control run (Luhn-failing digit groups in the odd gaps a card may be written with) gets no span the frozen
-   round-5 detector didn't make.
+6. a control run (Luhn-failing digit groups in the odd gaps a card may be written with, no issuer prefix) gets no
+   span the frozen round-5 detector didn't make; with an issuer prefix the run is a misread card, a planted
+   long-number that property 1 checks is hidden.
 
 Every value is built at run time from a fixed seed, so nothing here is a real number. For a longer run:
 `DOC_INTAKE_FUZZ_CASES=5000 python3 -I -m pytest -q tests/test_detect_fuzz.py` (about 7 seconds). A failure names the
@@ -137,9 +138,11 @@ ROUTING_RIGHT = SAFE + ["", "x", "12"]
 
 # Gaps a card may be written with that _CARD doesn't take (detect._odd_cards), and the plain ones it does, mixed in.
 ODD_GAPS = ["/", "_", ",", "|", " - ", " / ", "  ", "   ", "\t", "\n", "\r\n", "\n\n", " \n", "\n \n", "\u00a0",
-            "\u2010", "\u2013", "\u2014", " \u2013 ", "\u2009", " | ", ", "]
+            "\u2010", "\u2013", "\u2014", " \u2013 ", "\u2009", " | ", ", ", "--", " - - ", "*", ":", ";", "'",
+            "\u00b7", "\u200b", "\u2060", " " * 25, " " * 40]
 PLAIN_GAPS = [" ", "-", "."]
-ODD_SIZES = {16: [(4, 4, 4, 4)], 15: [(4, 6, 5)], 14: [(4, 6, 4)], 19: [(4, 4, 4, 4, 3)], 13: [(4, 4, 4, 1)]}
+ODD_SIZES = {16: [(4, 4, 4, 4)], 15: [(4, 6, 5)], 14: [(4, 6, 4)], 19: [(4, 4, 4, 4, 3)],
+             13: [(4, 4, 4, 1), (4, 4, 5)]}
 
 
 def _odd_grouped(rng, d):
@@ -166,11 +169,17 @@ def _no_card_stretch(d, sizes):
     return not any(detect.is_card(d[cuts[i]:cuts[j]]) for i in range(len(sizes)) for j in range(i + 1, len(sizes) + 1))
 
 
-def _odd_control(rng):
-    """A card-grouped run in odd gaps with an issuer prefix whose every stretch of whole groups fails is_card."""
+def _odd_misread(rng, prefixed):
+    """A card-grouped run in odd gaps whose every stretch of whole groups fails is_card: with an issuer prefix (a
+    misread card, hidden as a number) or without one (a control, hidden by nothing new)."""
     while True:
-        prefix, n = rng.choice([i for i in ISSUERS if i[1] in ODD_SIZES])
+        if prefixed:
+            prefix, n = rng.choice([i for i in ISSUERS if i[1] in ODD_SIZES])
+        else:
+            prefix, n = rng.choice("0189"), rng.choice(sorted(ODD_SIZES))
         d = prefix + _digits(rng, n - len(prefix))
+        if detect.card_prefix_ok(d) != prefixed:
+            continue
         text = _odd_grouped(rng, d)
         if _no_card_stretch(d, [len(g) for g in re.findall(r"\d+", text)]):
             return text
@@ -187,10 +196,12 @@ def _plant(rng):
         value = _odd_grouped(rng, d)
         left, right = rng.choice(SAFE), rng.choice(SAFE)
         return left + value + right, [(len(left), len(value), "card")]
-    if r < 0.11:  # its control: Luhn-failing runs in the same gaps, words on each side so nothing joins the run
-        value = _odd_control(rng)
+    if r < 0.14:  # Luhn-failing runs in the same gaps, words on each side so nothing joins the run: with an issuer
+        # prefix a misread card, hidden as a number; without one a control
+        prefixed = r < 0.11
+        value = _odd_misread(rng, prefixed)
         left, right = rng.choice(SAFE) + "Ref ", " end" + rng.choice(SAFE)
-        return left + value + right, [(len(left), len(value), "control")]
+        return left + value + right, [(len(left), len(value), "long-number" if prefixed else "control")]
     r = rng.random()
     if r < 0.35:
         value = _ssn(rng) if rng.random() < 0.75 else _itin(rng)
@@ -313,6 +324,8 @@ def _check(index, text, plants):
         showing = [k for k in range(s, e) if text[k].isalnum() and k in kept]
         assert not showing, "%s: %s %r shows in %r" % (where, kind, text[s:e], red)
         assert text[s:e] not in red, "%s: %s %r in %r" % (where, kind, text[s:e], red)
+        if kind == "long-number":  # a misread card in odd gaps: hidden as a number
+            assert "[NUMBER]" in red, "%s: misread %r not a number in %r" % (where, text[s:e], red)
 
     # 2. find_spans covers what redact hides, sorted and non-overlapping
     assert all(s < e for s, e, _, _ in spans), ("empty span", where)
@@ -365,8 +378,10 @@ def test_cases_plant_what_they_say():
         text, plants = _case(index)
         for s, e, kind in plants:
             v = text[s:e]
-            if kind == "control":
-                assert re.search(r"\d{4}\D", v) and not detect.is_card(re.sub(r"\D", "", v)), (index, v)
+            if kind in ("control", "long-number"):
+                d = re.sub(r"\D", "", v)
+                assert re.search(r"\d{4}\D", v) and not detect.is_card(d), (index, v)
+                assert detect.card_prefix_ok(d) == (kind == "long-number"), (index, v)
             elif kind in ("ssn", "itin"):
                 assert re.fullmatch(r"\d{3}-\d{2}-\d{4}", v) and detect.ssn_kind(*v.split("-")) == kind, (index, v)
             elif kind == "card":

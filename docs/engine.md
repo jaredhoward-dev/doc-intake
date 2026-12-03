@@ -197,13 +197,18 @@ Read these before trusting it:
   A card tag shows the last four digits only
   when they are unambiguous: when overlapping Luhn-valid stretches in one run end at different groups, or a
   19-digit card's first sixteen are a card too, the tag is a plain `[CARD]`, since the last four could belong to a
-  neighbouring group. A card written with other separators (`/`, `_`, `,`, `|`, any dash including U+2010 to
-  U+2015, spaced or not, any whitespace including no-break spaces, tabs, wide gaps and line breaks, one group per
-  line, mixed in one value) is found as the round-5 scan finds a space-grouped one: the same groupings (4-4-4-4,
-  4-4-4-4-3, 4-4-4-1, 4-6-5, 4-6-4), prefix and Luhn, the card cut out of a longer run of groups with the groups
-  around it left (`4111/1111/1111/1111/12` keeps the `/12`). A Luhn-failing run in those separators stays as it
-  is, and a card-shaped Luhn-valid run of other numbers is hidden as a card (`Qty  4201  2033  5179  2931`, see
-  [followups.md](followups.md)). Not found: dotted Luhn-failing runs under 15 digits. Names
+  neighbouring group. A card written with other separators (`/`, `_`, `,`, `|`, `*`, `:`, `;`, `'`, `·`, any
+  dash including U+2010 to U+2015, one or two of them, spaced or not; any whitespace including no-break and
+  zero-width spaces, tabs, column gaps of up to 40 and line breaks, one group per line; mixed in one value) is
+  found as the round-5 scan finds a space-grouped one: the same groupings (4-4-4-4, 4-4-4-4-3, 4-4-4-1, 4-6-5,
+  4-6-4, and 4-4-5 here), prefix and Luhn, the card cut out of a longer run of groups with the groups around it
+  left (`4111/1111/1111/1111/12` keeps the `/12`). A Luhn-failing run in those separators that is card-grouped
+  with an issuer prefix, alone or with a short tail, is hidden as `[NUMBER]`; without a prefix it stays. A run of
+  six or more four-digit groups split by line breaks, commas, slashes, bars or underscores reads as a list (store
+  numbers, a row of IDs): with no card label (`Card`, `Visa`, `Acct`, ...) on its line or the line above, a card in
+  it is found only as a whole line of it, so a card written one group per line beside other four-digit groups
+  shows. An account tag that runs into such a card shows no digits. A card-shaped Luhn-valid run of other numbers
+  is hidden as a card (`Qty  4201  2033  5179  2931`, see [followups.md](followups.md)). Not found: dotted Luhn-failing runs under 15 digits. Names
   are not detected at all. Other layouts, other countries' formats and numbers broken up by OCR errors slip
   through.
 - **`fields --labels` prints label words and header names from an allowlist only.** It names the words before

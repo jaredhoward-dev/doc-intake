@@ -1341,6 +1341,17 @@ _ODD_CARDS = [
     ("Card " + _grouped(_CARD19, (4, 4, 4, 4, 3), [" - ", "\n", "_", "|"]) + " end", _CARD19[-4:]),
     ("Card " + _grouped(_CARD13, (4, 4, 4, 1), [","]) + " end", _CARD13[-4:]),
     ("Card " + _grouped(_CARD13, (4, 4, 4, 1), [" ", "–", "\n"]) + " end", _CARD13[-4:]),
+    ("Visa 4222,2222,22222 end", "2222"),  # 4-4-5, a 13-digit Visa
+    ("Card 4111--1111--1111--1111 end", "1111"),  # doubled separators
+    ("Card 4111 - - 1111 1111 1111 end", "1111"),
+    ("Card 4111*1111*1111*1111 end", "1111"),
+    ("Card 4111:1111:1111:1111 end", "1111"),
+    ("Card 4111;1111;1111;1111 end", "1111"),
+    ("Card 4111'1111'1111'1111 end", "1111"),
+    ("Card 4111\u00b71111\u00b71111\u00b71111 end", "1111"),  # middle dots
+    ("Card 4111\u200b1111\u200c1111\u2060" "1111 end", "1111"),  # zero-width space, non-joiner, word joiner
+    ("Card 4111" + " " * 40 + "1111 1111 1111 end", "1111"),  # a pdftotext column gap
+    ("Card 4111|1111|1111|1111|12/30 end", "1111"),  # an expiry after it: no list
 ]
 
 
@@ -1397,12 +1408,31 @@ def test_double_space_column_of_card_shaped_groups_is_hidden():
     assert detect.redact("Qty 4201 2033 5179 2931")[0] == "Qty [CARD-last4:2931]"
 
 
+@pytest.mark.parametrize("text,want", [
+    # card-grouped with an issuer prefix but failing Luhn: a misread card, hidden as a number as the round-5 scan hides
+    # 4111 1111 1111 1112, a short tail left
+    ("Card 4111/1111/1111/1112 end", "Card [NUMBER] end"),
+    ("Card 4111 - 1111 - 1111 - 1112 end", "Card [NUMBER] end"),
+    ("Card 4111|1111\u20131111\u00a01112 end", "Card [NUMBER] end"),
+    ("Card 4111|1111|1111|1112 end", "Card [NUMBER] end"),
+    ("Card 4111,1111,1111,1112 end", "Card [NUMBER] end"),
+    ("Card 4111\n1111\n1111\n1112 end", "Card [NUMBER] end"),
+    ("Card 4111/1111/1111/1112/1 end", "Card [NUMBER]/1 end"),
+    ("Amex 3782|822463|10006 end", "Amex [NUMBER] end"),
+])
+def test_odd_separator_misread_card_is_a_number(text, want):
+    assert _odd_hidden_and_agree(text, {"long-number": 1}) == want
+
+
 @pytest.mark.parametrize("text", [
-    "Card 4111/1111/1111/1112 end",  # fails Luhn
-    "Card 4111 - 1111 - 1111 - 1112 end",
-    "Card 4111|1111–1111 1112 end",
-    "Card 4111/1111/1111/1112/1 end",  # no 13-19 digit stretch passes
     "Card 1234,5678,9012,3456 end",  # no issuer prefix
+    "Card 1234|5678|9012|3456 end",
+    "Ref 4111|1111|1111|1112|2030|0042 end",  # a window inside a longer run: not a misread card
+    "12:30:45:00 and Time 12:30:45 on 2030:01:05",
+    "Steps 1*2*3*4; a;b;c 12;34",
+    "Total 4,111.11\n11,111.11",
+    "2542\n6991\n1950\n9313\n4517\n1614",  # store numbers one per line: a list, no card label
+    "IDs 2542,6991,1950,9313,4517,1614,2030,4410",
     "Total 1,234,567,890,123.45",  # thousands
     "Dates 2030/12/31 and 12/30, 2030_12_31",
     "Version 1.2.3.4 build 2030.1201.1",
@@ -1415,11 +1445,54 @@ def test_odd_separator_runs_that_are_no_card_stay(text):
     assert detect.find_spans(text) == [] and detect.redact(text) == (text, {})
 
 
+@pytest.mark.parametrize("text,want", [
+    ("Acct 12345678 4012|8888|8888|1881 end", "Acct [ACCOUNT]|[CARD-last4:1881] end"),
+    ("Acct 12345678 4012 | 8888 | 8888 | 1881 end", "Acct [ACCOUNT] | [CARD-last4:1881] end"),
+    ("Acct 1234 5678 4012\u20138888\u20138888\u20131881 end", "Acct [ACCOUNT]\u2013[CARD-last4:1881] end"),
+])
+def test_account_tag_running_into_an_odd_card_shows_no_digits(text, want):
+    # the account value reaches the card's first group: its last four would be the card's, so the tag is bare; the
+    # card keeps its own last four. The tag text is checked, in redact and in find_spans.
+    assert _odd_hidden_and_agree(text, {"account": 1, "card": 1}) == want
+    tags = [t for _, _, _, t in detect.find_spans(text)]
+    assert tags == ["[ACCOUNT]", "[CARD-last4:1881]"], tags
+
+
+def test_account_value_fused_onto_an_odd_card_shows_no_digits():
+    # the card's first group is fused onto the account digits: the card is the first group's last four and the groups
+    # after them, and the account tag, which would show that first group, shows no digits
+    text = "Acct 123456784012|8888|8888|1881 end"
+    assert _odd_hidden_and_agree(text, {"account": 1, "card": 1}) == "Acct [ACCOUNT]|[CARD-last4:1881] end"
+    assert [t for _, _, _, t in detect.find_spans(text)] == ["[ACCOUNT]", "[CARD-last4:1881]"]
+
+
+def test_cards_in_an_unlabelled_list_are_found_line_by_line():
+    # a list of four-digit groups with no card label: a card that is a whole line is still found, a stretch across
+    # lines (three groups a line) is not
+    text = "Ref 4111 1111 1111 1111\n5555,5555,5555,4444\n2542\n6991 end"
+    assert _odd_hidden_and_agree(text, {"card": 2}) == "Ref [CARD-last4:1111]\n[CARD-last4:4444]\n2542\n6991 end"
+    table = "4111 1111 1111\n1111 2542 6991\n1950 9313 4517"
+    assert detect.find_spans(table) == [] and detect.redact(table) == (table, {})
+
+
+def test_account_on_the_line_above_an_odd_card_keeps_its_digits():
+    text = "Acct 12345678\n4012|8888|8888|1881 end"
+    assert _odd_hidden_and_agree(text, {"account": 1, "card": 1}) == "Acct [ACCOUNT-last4:5678]\n[CARD-last4:1881] end"
+
+
+def test_store_numbers_one_per_line_are_a_card_only_under_a_card_label():
+    stores = "2542\n6991\n1950\n9313\n4517\n1614"
+    assert detect.find_spans(stores) == [] and detect.redact(stores) == (stores, {})
+    red = _odd_hidden_and_agree("Card:\n" + stores, {"card": 1})
+    assert red == "Card:\n[CARD-last4:9313]\n4517\n1614", red
+
+
 def test_odd_separator_card_partly_inside_another_span_counts_once():
-    # an account label takes the first line's groups; the wrapped rest is still hidden, as a card with no digits
+    # an account label takes the first line's groups; the wrapped rest is still hidden, as the card, and the account
+    # tag loses its digits: they are the card's second group
     text = "Acct 4111 1111\n1111 1111 end"
     red = _odd_hidden_and_agree(text, {"account": 1, "card": 1})
-    assert red == "Acct [ACCOUNT-last4:1111]\n[CARD] end", red
+    assert red == "Acct [ACCOUNT]\n[CARD-last4:1111] end", red
 
 
 def test_many_odd_separator_cards_are_counted_each_once():
