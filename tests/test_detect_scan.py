@@ -720,12 +720,17 @@ def test_redaction_leaves_no_fake_value():
 
 
 # ---------------------------------------------------------------- scan and held
-def test_scan_holds_credentials(rec, capsys):
-    drop(rec, "logins.txt", "Example site\nPassword: hunter22\n")
+@pytest.mark.parametrize("body, value", [
+    ("Example site\nPassword: hunter22\n", "hunter22"),
+    ("Example site\nYour PIN is 4821\n", "4821"),
+    ("Card ending 1111\nCVV: 123\n", "CVV: 123"),  # a card security code alone holds the file, as a PIN does
+])
+def test_scan_holds_credentials(rec, capsys, body, value):
+    drop(rec, "logins.txt", body)
     assert run(["scan"]) == 0
     out = capsys.readouterr().out
     assert "HELD logins.txt" in out and CFG.held_note in out
-    assert "hunter22" not in out
+    assert value not in out
     held = rec / INBOX / ".held" / "logins.txt"
     assert held.exists() and mode(held) == 0o600 and mode(held.parent) == 0o700
     idx = json.loads((rec / STATE / "index.json").read_text())
@@ -1706,10 +1711,15 @@ def test_two_labelled_values_survive_the_re_scan(text, want):
     ("CVV #: 123", "CVV #: [SECRET]", {"card-code": 1}),
     ("CVV(123)", "CVV([SECRET])", {"card-code": 1}),
     ("CVV/CVC: 123", "CVV/CVC: [SECRET]", {"card-code": 1}),
-    # a table: the 3 or 4 digit cell under a card-only label, its columns overlapping the label's give or take 3
+    # a table: the 3 or 4 digit cell under a card-only label on a header row (no digit, three cells or more split by
+    # a tab or 2+ spaces), its columns overlapping the label's give or take 3; two or more there are each hidden
     ("Name   CVV   Exp\nJ Doe  123   12/30", "Name   CVV   Exp\nJ Doe  [SECRET]   12/30", {"card-code": 1}),
     ("Name   CID   Exp\nJ Doe  1234  12/30", "Name   CID   Exp\nJ Doe  [SECRET]  12/30", {"card-code": 1}),
-    ("Visa    CVV\n\n  x    123", "Visa    CVV\n\n  x    [SECRET]", {"card-code": 1}),
+    ("Visa    CVV    Exp\n\n  x    123", "Visa    CVV    Exp\n\n  x    [SECRET]", {"card-code": 1}),
+    ("Name\tCVV2/CVC2\tExp\nJ Doe\t123\t12/30", "Name\tCVV2/CVC2\tExp\nJ Doe\t[SECRET]\t12/30", {"card-code": 1}),
+    ("Name   Card CVV   Exp\nJ Doe  123        12/30", "Name   Card CVV   Exp\nJ Doe  [SECRET]        12/30",
+     {"card-code": 1}),
+    ("Name   CVV   Exp\nJ Doe  123 456  12/30", "Name   CVV   Exp\nJ Doe  [SECRET] [SECRET]  12/30", {"card-code": 2}),
     ("verification code 1234 for your credit card", "verification code [SECRET] for your credit card",
      {"card-code": 1}),
     ("CAV2 123", "CAV2 [SECRET]", {"card-code": 1}),
@@ -1751,6 +1761,12 @@ def test_labelled_card_security_code_is_hidden_and_held(text, want, counted):
     "Your card. Verification code 123",
     "CVV: 1 2 3",  # digits split by spaces: a documented gap
     "Name   CVV\nJ Doe  x          123",  # a cell outside the label's columns
+    # a label's line that doesn't read as a header row: prose, a digit on it, or under three cells
+    "Total CVV 5 items\n 100  200",
+    "Name CVV Exp\nJ Doe 123 456 789",  # single spaces: one cell
+    "Name   CVV   Exp 2\nJ Doe  123   12/30",
+    "Visa    CVV\n\n  x    123",
+    "Please enter your CVV below\n  x  123",
 ])
 def test_card_security_code_false_positives_stay(text):
     red, c = detect.redact(text)

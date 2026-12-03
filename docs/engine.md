@@ -3,7 +3,8 @@
 Screen, fingerprint and read personal documents so an AI assistant can work with them without seeing them.
 
 Documents land in an inbox folder. The engine reads each one locally, counts what its detectors find (card,
-account and routing numbers, SSNs, keys, passwords, 2FA codes, ...) without ever printing a value, holds files
+account and routing numbers, SSNs, keys, passwords, PINs, 2FA codes, card security codes, ...) without ever
+printing a value, holds files
 that carry secret material, spots exact and near duplicates of what the records folder already holds, and asks the
 host program where each document should go. Values reach the assistant only as an allowlisted set of fields that
 the user has previewed and approved, and every read is logged.
@@ -43,7 +44,8 @@ pin before moving it.
 
 ## The flow
 
-1. **scan**: every inbox file is screened. Secret material moves to the inbox's `.held/` folder; exact copies of a
+1. **scan**: every inbox file is screened. Secret material (a key, a password, a PIN, a 2FA secret, a card
+   security code: the held kinds in Limits) moves to the inbox's `.held/` folder; exact copies of a
    file already in the records are marked, near copies flagged; the host's route hook names a destination.
 2. **fields --task PROFILE FILE...**: only the profile's allowlisted fields go into a task file, each value checked
    against the detectors, with where it sits on its page. Nothing outside the profile is ever written.
@@ -245,16 +247,21 @@ Read these before trusting it:
   and `Gate security code 1234` stay. A bare `verification code` needs the cue in its own line and sentence, so a
   sign-in code stays (`Your verification code is 1234. Add card to wallet`, `Verification code: 123 expires in 10
   min`), as any 2FA code sent as plain digits does; bare `credit` and `debit` are no cue. In a table, a card-only
-  label with no code after it (`CVV`, `CVC`, `CAV2`, and a cued `CID` or `CSC`) is a column header: a lone 3 or 4
-  digit token on the next non-empty line whose columns overlap the label's, give or take 3, is hidden (`Name   CVV
-  Exp` over `J Doe  123   12/30`), so a quantity in the next column can be taken when the columns sit that close.
+  label with no code after it (`CVV`, `CVC`, `CAV2`, and a cued `CID` or `CSC`) is a column header when its line
+  reads as a header row: no digit on it outside those labels (the `2` of `CVV2`), and at least three cells with a
+  letter in each, a cell being text with no tab and no two spaces in a row (`Name   CVV   Exp`; not `Total CVV 5
+  items`, `Name CVV Exp` or `Visa    CVV`). Then each 3 or 4 digit token on the next non-empty line whose columns
+  overlap the label's, give or take 3, is hidden: the one token there (`Name   CVV   Exp` over `J Doe  123
+  12/30`), or each of two or more, counted one code each (`J Doe  123 456  12/30` hides both), so a quantity in the
+  next column can be taken when the columns sit that close.
   It is held like a PIN because a card number with its code is enough to spend on the card, and a bill or
   statement never prints the code; the cost, accepted, is that a 4-digit ID after `CID` or a gate code after
   `security code` holds its file when a card cue sits near. Found after redact's passes, the codes are hidden by
   `find_spans` and `redact` alike and counted once; a code another span already hid (the start of an e-mail
   address) adds nothing. Not found: a code glued to its label (`CVV123`), split by spaces (`CVV: 1 2 3`), more than
   a few characters or two filler words after it, under a header column it doesn't line up with (a row whose card
-  number is wider than its header), or with no label.
+  number is wider than its header), under a header line that doesn't read as a header row (single-spaced, a digit
+  on it, or under three cells), or with no label.
 - **`fields --labels` prints label words and header names from an allowlist only.** It names the words before
   a detector hit only when they are common label words (`?` otherwise), and the mail header a hit sits in only
   when it is a standard one (`From`, `Received`, ...); any other `Word:` line shows as `other`.

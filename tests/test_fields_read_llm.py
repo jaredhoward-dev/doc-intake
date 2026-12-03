@@ -215,6 +215,22 @@ def test_extract_requires_pages(rec):
     assert tasks.parse_pages("1-3,5") == [1, 2, 3, 5]
 
 
+@pytest.mark.parametrize("body, kind", [
+    ("Receipt\nPassword: hunter22\nTotal $12.00\n", "password"),
+    ("Receipt\nYour PIN is 4821\nTotal $12.00\n", "pin"),
+    ("Receipt\nCard ending 1111\nCVV: 123\nTotal $12.00\n", "card-code"),  # held like a PIN
+])
+def test_fields_and_extract_refuse_a_held_kind(rec, capsys, body, kind):
+    existing(rec, "Receipts/r.txt", body)
+    assert run(["fields", "--task", "receipt", "Receipts/r.txt"]) == 2
+    assert run(["extract", "Receipts/r.txt", "--pages", "1"]) == 2
+    err = capsys.readouterr().err
+    assert err.count("holds secret material") == 2 and f"{kind} 1" in err
+    assert "hunter22" not in err and "4821" not in err and "CVV: 123" not in err
+    assert not (rec / STATE / "tasks").exists() or not any((rec / STATE / "tasks").iterdir())
+    assert not (rec / STATE / "extracts").exists() or not any((rec / STATE / "extracts").iterdir())
+
+
 def test_extract_redacts_named_pages_and_gates_read(rec, capsys):
     drop(rec, "multi.txt", f"page one SSN {SSN}\fpage two card {CARD}\fpage three secret-free")
     assert run(["extract", f"{INBOX}/multi.txt", "--pages", "1-2"]) == 0
