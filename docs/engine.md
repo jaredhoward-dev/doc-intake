@@ -266,9 +266,15 @@ Read these before trusting it:
   digits after its label, past a few non-word characters, up to two filler words (`code`, `value`, `number`, `no.`,
   `is`: `CVV code: 123`, `CVV number is 123`) and a bracketed note of up to 30 characters (`Security code (3 digits
   on back): 123`), with no digit glued to it and not the start of a decimal, a date or a dashed number (`CVV
-  123.45`, `CVV 12/30`, `CSC 123-4567` stay). `CVV`, `CVV2`, `CVC`, `CVC2`, `CAV2`, `card security code` and `card
-  verification value`, `code` or `number` hold always. `CID`, `CSC` and a bare `security code` hold only with a card
-  cue within 60 characters: `card`, `cardholder`, `Visa`, `Mastercard`, `Amex`, `American Express`, `Discover card`
+  123.45`, `CVV 12/30`, `CSC 123-4567` stay). Also found by the same label and cue rules: a code glued to its label
+  (`CVV123`, `CVC1234`, a cued `CID1234`), the whole digit run hidden so none of it shows (`CVV2123`, CVV2 and `123`
+  or CVV and `2123`, and `CVV21234`; a 5-digit run only after a CVV or CVC and starting with that `2`), with no
+  letter, digit or underscore after it (`CVV1234567`, `CVV123A`, `CVV123.45` stay); and 3 or 4 single digits split
+  by one space each (`CVV: 1 2 3`, `CVC 1 2 3 4`; `CVV 1 2 3 4 5` and `CVV: 1  2 3` stay). The cost, accepted: a
+  model or part code of that exact shape (`CVV123`, `CVC1234` alone) is taken as a code and holds its file. `CVV`,
+  `CVV2`, `CVC`, `CVC2`, `CAV2`, `card security code` and `card verification value`, `code` or `number` hold always.
+  `CID`, `CSC` and a bare `security code` hold only with a card cue within 60 characters: `card`, `cardholder`,
+  `Visa`, `Mastercard`, `Amex`, `American Express`, `Discover card`
   (or `Discover` beside `card` or `network`), `exp`, `expiry`, `expires` (not `expires in`), `valid thru`, `PAN`, or
   a card number; a bracketed note naming digits or the back counts as one. So `Caller CID 5551`, `Invoice CSC 2030`
   and `Gate security code 1234` stay. A bare `verification code` needs the cue in its own line and sentence, so a
@@ -302,7 +308,7 @@ Read these before trusting it:
   statement never prints the code; the cost, accepted, is that a 4-digit ID after `CID` or a gate code after
   `security code` holds its file when a card cue sits near. Found after redact's passes, the codes are hidden by
   `find_spans` and `redact` alike and counted once; a code another span already hid (the start of an e-mail
-  address) adds nothing. Not found: a code glued to its label (`CVV123`), split by spaces (`CVV: 1 2 3`), more than
+  address) adds nothing. Not found: a code split by two or more spaces or other separators (`CVV: 1  2 3`), more than
   a few characters or two filler words after it, under a header column it doesn't line up with (a row whose name
   is wider than its header, with no card found on it), or with no label.
 - **`fields --labels` prints label words and header names from an allowlist only.** It names the words before
