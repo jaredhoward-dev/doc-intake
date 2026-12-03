@@ -267,21 +267,36 @@ Read these before trusting it:
   and `Gate security code 1234` stay. A bare `verification code` needs the cue in its own line and sentence, so a
   sign-in code stays (`Your verification code is 1234. Add card to wallet`, `Verification code: 123 expires in 10
   min`), as any 2FA code sent as plain digits does; bare `credit` and `debit` are no cue. In a table, a card-only
-  label with no code after it (`CVV`, `CVC`, `CAV2`, and a cued `CID` or `CSC`) is a column header when its line
-  reads as a header row: no digit on it outside those labels (the `2` of `CVV2`), and at least three cells with a
-  letter in each, a cell being text with no tab and no two spaces in a row (`Name   CVV   Exp`; not `Total CVV 5
-  items`, `Name CVV Exp` or `Visa    CVV`). Then each 3 or 4 digit token on the next non-empty line whose columns
-  overlap the label's, give or take 3, is hidden: the one token there (`Name   CVV   Exp` over `J Doe  123
-  12/30`), or each of two or more, counted one code each (`J Doe  123 456  12/30` hides both), so a quantity in the
-  next column can be taken when the columns sit that close.
+  label with no code after it (`CVV`, `CVV2`, `CVC`, `CVC2`, `CAV2`, and a cued `CID` or `CSC`) heads a column. Its
+  row is the next line below that is neither blank nor a rule (`---`, `|---|`, `+---+`); both lines are read with
+  each `|` as a space, so a pipe table's columns stay put. A cell is text with no tab and no two spaces in a row; a
+  token is a 3 or 4 digit run with only spaces or a line edge beside it; the label's window is its columns on the
+  row, give or take 3. Hidden, counted one code each:
+  - each token in the window when the label's line has 3 or more cells with a letter, digits on it or not
+    (`Name   CVV   Exp` over `J Doe  123   12/30`; `Name   CVV   Exp     Page 2`; `| Name | CVV | Exp |` over
+    `| J Doe | 123 | 12/30 |`; `J Doe  123 456  12/30` hides both);
+  - the one token in the window, when it is alone there and the label's line has no digit outside its labels (the
+    `2` of `CVV2` is none) and either 3 or more words, single-spaced or not (`Name CVV Exp` over `J Doe 123
+    12/30`), or 2 cells with no digit in the row's other cells (`Visa    CVV` over `Visa    123`, `Cardholder   CVV`
+    over `J Doe   123`);
+  - with a card number the card detectors find on the row, each token in the window and the row's cell in the
+    label's cell position when it is a token (`Card  CVV` over a card and `123`).
+
+  A code on the line right after its label (`CVV` over `123`) is found as any labelled code is, unless the label's
+  line has 2 or more cells with a letter and the code's line another plain number (not a date): then the rules
+  above decide, so `Total    CVV` over ` 100    200` stays. Also staying: `Total CVV 5 items` over ` 100  200`,
+  `Item   CVV` over `widget   12   9`, `| CVV cable | 123 | 4.99 |` (the label in a row, nothing below). The cost
+  of favouring the code: a quantity in the next column can be taken when the columns sit that close, and a line of
+  prose with no digit over a lone 3 or 4 digit number under its `CVV` holds its file.
   It is held like a PIN because a card number with its code is enough to spend on the card, and a bill or
   statement never prints the code; the cost, accepted, is that a 4-digit ID after `CID` or a gate code after
   `security code` holds its file when a card cue sits near. Found after redact's passes, the codes are hidden by
   `find_spans` and `redact` alike and counted once; a code another span already hid (the start of an e-mail
   address) adds nothing. Not found: a code glued to its label (`CVV123`), split by spaces (`CVV: 1 2 3`), more than
   a few characters or two filler words after it, under a header column it doesn't line up with (a row whose card
-  number is wider than its header), under a header line that doesn't read as a header row (single-spaced, a digit
-  on it, or under three cells), or with no label.
+  number is wider than its header, unless the card is found and the code sits in the label's cell position), two
+  or more tokens under a header of fewer than 3 cells (`Name CVV Exp` over `J Doe 123 456 789`), a two-cell header
+  over a row with another number in it, a header with a digit and under 3 cells, or with no label.
 - **`fields --labels` prints label words and header names from an allowlist only.** It names the words before
   a detector hit only when they are common label words (`?` otherwise), and the mail header a hit sits in only
   when it is a standard one (`From`, `Received`, ...); any other `Word:` line shows as `other`.

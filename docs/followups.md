@@ -68,5 +68,5 @@ Known gaps, each with what was seen. Fake data only in any example.
   with a card cue near (a verification code: in its own sentence), since they also name caller IDs, invoice codes,
   gate and alarm codes and sign-in codes. The cost: a gate code or a 4-digit ID after one of those labels still holds
   its file when a card word, an expiry or a card number sits near. Still showing: a code split by spaces (`CVV: 1 2
-  3`), a table cell whose column doesn't line up with its `CVV` header, and a header line that doesn't read as a
-  header row: single-spaced, a digit on it, or under three cells (docs/engine.md, Limits).
+  3`), a table cell whose column doesn't line up with its `CVV` header, and, under a header of fewer than 3 cells,
+  two or more tokens in the label's column or a row with another number in it (docs/engine.md, Limits).
