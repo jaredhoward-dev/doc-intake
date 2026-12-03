@@ -61,9 +61,12 @@ Known gaps, each with what was seen. Fake data only in any example.
   code that starts with a country code and 2 digits, has that country's exact length and passes mod-97 by chance
   (about 1 in 97 of those) is hidden as an IBAN; with tab, dot and slash separators, a dotted or slashed code of
   that shape is too, and an all-digit ID with a country prefix at that length (`NO` and 13 digits) about 1 time in
-  97. Still showing: lower case or a glued letter without an `IBAN` label (its digits still a long number), mixed
-  separators, column gaps (in its first four characters too) or more than one line break with no label, a blank
-  line inside it, and countries missing from the length table.
+  97. With no label, mixed separators and column gaps between groups of 4 (up to 16 characters a gap) and one line
+  break anywhere after the first four are read too: an upper-case table row of 4-character columns with a country
+  prefix at that country's exact length is hidden as an IBAN when it passes mod-97 by chance (about 1 in 97 of
+  those); a digit after a gap on its line keeps it showing. Still showing: lower case or a glued letter without an
+  `IBAN` label (its digits still a long number), a separator inside its first four or a group, a gap over 16, more
+  than one line break with no label, a blank line inside it, and countries missing from the length table.
 - **Card security codes (decided: held, like a PIN).** A labelled CVV, CVC, CAV2, card security or card
   verification code of 3 or 4 digits is a `card-code`, a held kind: a card number with its code is enough to spend
   on the card, and no bill or statement prints one. `CID`, `CSC` and a bare security or verification code hold only

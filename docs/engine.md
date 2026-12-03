@@ -238,10 +238,16 @@ Read these before trusting it:
   mod-97 check (check digits 02 to 98): compact (`GB82WEST12345698765432`) or in groups of 4 split by one space,
   tab, dash, dot, slash, no-break, thin or narrow no-break space, the same throughout (`GB82 WEST 1234 5698 7654
   32`, `GB82.WEST.1234...`), with at most one line break at a group's end (`GB82 WEST 1234` then `5698 7654 32` on
-  the next line), in upper case. Right after an `IBAN` label (up to 12 characters before it, on its line: `IBAN
-  number: `, `IBAN (EUR): `) any case is taken, and a letter may be glued to either end (`IBAN: RefDE12...`, `IBAN
-  DE12...x`), and its groups may be any size with any whitespace between them: column gaps, tabs and line breaks,
-  any number of them, but not a blank line (`IBAN: DE89 3704 0044  0532 0130 00`, `IBAN DE8937 0400 4405 3201
+  the next line), in upper case. With no label, an upper-case one whose first four are written whole is also
+  taken in groups of 4 with mixed separators or column gaps between them, each gap up to 16 of those characters
+  (`GB82 WEST-1234 5698.7654 32`, `GB82  WEST  1234` with tabs or several spaces, on one line), and one line break
+  may fall inside a group (`GB82 WEST 12` over `34 5698 7654 32`); a compact one may be broken once anywhere after
+  its first four (`GB82WEST1234` over `5698765432`). It must end at its country's length with no letter or digit
+  glued to it and no digit after a gap on its line (`... 32 1234` is a table row's columns), and it never takes the
+  place of an IBAN the stricter rules found. Right after an `IBAN` label (up to 12 characters before it, on its
+  line: `IBAN number: `, `IBAN (EUR): `) any case is taken, and a letter may be glued to either end
+  (`IBAN: RefDE12...`, `IBAN DE12...x`), and its groups may be any size with any whitespace between them: column
+  gaps, tabs and line breaks, any number of them, but not a blank line (`IBAN: DE89 3704 0044  0532 0130 00`, `IBAN DE8937 0400 4405 3201
   3000`, the groups on three lines), inside the country code and check digits too, up to 40 blanks either side of
   one line break there (`IBAN: GB 82WEST...`, `IBAN: GB  82` over `WEST...`); it ends at its country's length and must pass mod-97 there. The tag shows no
   characters. A grouped run longer than the country's length is cut to it (`DE89 3704 0044 0532 0130 00 1234` keeps
@@ -254,9 +260,11 @@ Read these before trusting it:
   never takes the count away. A value dropped by `fields` on such a span counts both kinds too, and `fields
   --labels` names both on its one line (`password+iban`). The cost, accepted: an all-digit ID that starts with a
   country code at that country's exact length passes mod-97 by chance about 1 time in 97 (`NO` and 13 digits) and
-  is hidden as an IBAN. Not found: a country missing from the table, with no label mixed separators, column gaps, a
-  compact IBAN broken across lines or one broken at more than one line or mid-group; a blank line inside one; a
-  letter glued to it or lower case with no label (`RefDE12...`, `xGB82 WEST 1234 5698 7654 32`: its digits are
+  is hidden as an IBAN, and so is an upper-case row of 4-character columns that starts with a country code and 2
+  digits, has that country's exact length and passes mod-97 by chance (about 1 in 97 of those). Not found: a country
+  missing from the table; with no label, more than one line break, separators beside the line break, a gap longer
+  than 16, a separator inside its first four or a group, or a digit after it on its line; a blank line inside one;
+  a letter glued to it or lower case with no label (`RefDE12...`, `xGB82 WEST 1234 5698 7654 32`: its digits are
   still a long number, the country code, check digits and bank code show), a digit glued to it, and a failing check
   digit. Names are not detected at all. Other layouts, other countries' formats (national account numbers, other
   than IBANs) and numbers broken up by OCR errors slip through.

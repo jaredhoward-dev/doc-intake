@@ -27,7 +27,10 @@ PIECES = SSNS + [ITIN, _ssn("666", "45", "6789"), "4111-1111-1111-1111", "411111
           "1M8GDM9AXKP042788", "X1234567", "hunter22", "abcdEFGH12345678", "12 Elm Street\nSpringfield, IL 62704",
           # published example IBANs, not real accounts: compact, grouped, and wrapped across a line
           "GB82WEST12345698765432", "DE89 3704 0044 0532 0130 00", "FR14-2004-1010-0505-0001-3M02-606",
-          "NL91.ABNA.0417.1643.00", "GB82 WEST 1234\n5698 7654 32"]
+          "NL91.ABNA.0417.1643.00", "GB82 WEST 1234\n5698 7654 32",
+          # no label: mixed separators, column gaps, a compact one broken once, one broken mid-group
+          "GB82 WEST-1234 5698.7654 32", "DE89  3704  0044  0532  0130  00", "GB82WEST1234\n5698765432",
+          "GB82 WEST 12\n34 5698 7654 32"]
 LABELS = ["IBAN: ", "Account: ", "Acct # ", "SSN: ", "SSN ", "TIN: ", "Social Security Number: ", "Driver license ",
           "DL ",
           "DOB: ", "EIN ", "Phone ", "Card ", "Ref ", "Member ID ", "someone", "Password: ", "Client secret: ",
