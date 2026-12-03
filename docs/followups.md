@@ -69,9 +69,10 @@ Known gaps, each with what was seen. Fake data only in any example.
   97. With no label, mixed separators and column gaps between groups of 4 (up to 16 characters a gap) and one line
   break anywhere after the first four are read too: an upper-case table row of 4-character columns with a country
   prefix at that country's exact length is hidden as an IBAN when it passes mod-97 by chance (about 1 in 97 of
-  those); a digit after a gap on its line keeps it showing. Still showing: lower case or a glued letter without an
+  those), whatever follows it on its line (an amount or the next column stays as it is). Still showing: lower case or a glued letter without an
   `IBAN` label (its digits still a long number), a separator inside its first four or a group, a gap over 16, more
-  than one line break with no label, a blank line inside it, and countries missing from the length table.
+  than one line break with no label, `|`, `,` or `_` separators, a last group split off, a compact head with grouped
+  rest, a blank line inside it, and countries missing from the length table.
 - **Card security codes (decided: held, like a PIN).** A labelled CVV, CVC, CAV2, card security or card
   verification code of 3 or 4 digits is a `card-code`, a held kind: a card number with its code is enough to spend
   on the card, and no bill or statement prints one. `CID`, `CSC` and a bare security or verification code hold only
@@ -80,8 +81,10 @@ Known gaps, each with what was seen. Fake data only in any example.
   its file when a card word, an expiry or a card number sits near; figures under any `CVV` mention, prose or not,
   are taken as codes (`Total CVV 5 items` over `Amount 123` or ` 100  200`, `Total    CVV` over ` 100    200`), and
   so is a figure after a card on the next line (`Note CVV not stored` over `Visa <card> auth 4821`): hidden and
-  held. A code glued to its label or split by single spaces is found too (`CVV123`, `CVV: 1 2 3`); the cost, a part
-  or model code of exactly that shape (`CVV123`, `CVC1234`) holds its file. Round 15's table rule is kept whole and
+  held. A code glued to its label or split any way, 3 or 4 digits in all, is found too (`CVV123`, `CVV: 1 2 3`,
+  `CVV: 123 4`, `CVV 1  2  3`, `CVV1 2 3`, `CVV: 1-2-3`); the cost, a part or model code of exactly that shape
+  (`CVV123`, `CVC1234`) holds its file, and so do two short figures after a card-only label (`CVV 12 30`). Round 15's table rule is kept whole and
   joined to the later ones (`_card_codes_r15_table`), so no narrowing hides less than it did. Still
-  showing: a code split by wider gaps (`CVV: 1  2 3`), and a table cell whose column doesn't line up with its `CVV`
+  showing: a code split by a dash between longer groups (`CVV 12-3`, a dashed number's shape), a code glued to a
+  longer label (`Security code123`), and a table cell whose column doesn't line up with its `CVV`
   header with no card on its row (docs/engine.md, Limits).
