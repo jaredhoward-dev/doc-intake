@@ -1298,9 +1298,22 @@ def test_a_newline_after_the_label_reaches_the_chain(label):
     # on purpose: a value on the line under its label is still the label's (the label's 6 non-word characters)
     _chain_hides_every_shape(label + "-".join([_BAD, _A]) + " end", [_A])
 
-
 # Cards written with separators _CARD doesn't take (all fake test numbers): hidden as a card, counted once, with the
 # last four, and find_spans agreeing with redact and covering every digit it hides.
+_CARD19 = _luhn_complete("411111111111111212")  # 19-digit Visa, grouped 4-4-4-4-3; its first 16 are no card
+_CARD13 = _luhn_complete("411111111111")  # 13-digit Visa, grouped 4-4-4-1
+assert detect.is_card(_CARD19) and len(_CARD19) == 19 and not detect.is_card(_CARD19[:16]) and detect.is_card(_CARD13) and len(_CARD13) == 13
+
+
+def _grouped(digits, sizes, gaps):
+    out, pos = "", 0
+    for i, n in enumerate(sizes):
+        out += (gaps[(i - 1) % len(gaps)] if i else "") + digits[pos:pos + n]
+        pos += n
+    assert pos == len(digits)
+    return out
+
+
 _ODD_CARDS = [
     ("Card 4111 - 1111 - 1111 - 1111 end", "1111"),
     ("Card 4111/1111/1111/1111 end", "1111"),
@@ -1310,29 +1323,85 @@ _ODD_CARDS = [
     ("Card 4111\t1111\t1111\t1111 end", "1111"),
     ("Card 4111 1111\n1111 1111 end", "1111"),
     ("Card 4111-1111\r\n1111-1111 end", "1111"),
+    ("Card 4111 1111 1111 1111 end", "1111"),  # no-break spaces
+    ("Card 4111–1111–1111–1111 end", "1111"),  # en dashes
+    ("Card 4111 — 1111 — 1111 — 1111 end", "1111"),  # spaced em dashes
+    ("Card 4111‐1111‐1111‐1111 end", "1111"),  # U+2010 hyphens
+    ("Card 4111|1111|1111|1111 end", "1111"),
+    ("Card 4111 - 1111 1111 1111 end", "1111"),  # mixed gaps
+    ("Card 4111 / 1111 - 1111 / 1111 end", "1111"),
+    ("Card 4111\n1111\n1111\n1111 end", "1111"),  # one group per line
+    ("Card 4111\n\n1111  \n1111\n \n1111 end", "1111"),  # blank lines, trailing spaces
     ("Card 5500 / 0055 / 5555 / 5559 end", "5559"),
     ("Amex 3782/822463/10005 end", "0005"),
     ("Amex 3782 822463\n10005 end", "0005"),
     ("Diners 3056_930902_5904 end", "5904"),
     ("Total $12.50 4111/1111/1111/1111 12/30", "1111"),
+    ("Card " + _grouped(_CARD19, (4, 4, 4, 4, 3), ["/"]) + " end", _CARD19[-4:]),
+    ("Card " + _grouped(_CARD19, (4, 4, 4, 4, 3), [" - ", "\n", "_", "|"]) + " end", _CARD19[-4:]),
+    ("Card " + _grouped(_CARD13, (4, 4, 4, 1), [","]) + " end", _CARD13[-4:]),
+    ("Card " + _grouped(_CARD13, (4, 4, 4, 1), [" ", "–", "\n"]) + " end", _CARD13[-4:]),
 ]
+
+
+def test_odd_card_values_print_check():
+    # the built values are what they claim: a 4-4-4-4-3 19-digit and a 4-4-4-1 13-digit card in odd separators
+    assert _grouped(_CARD19, (4, 4, 4, 4, 3), ["/"]) == "4111/1111/1111/1112/126"
+    assert _grouped(_CARD13, (4, 4, 4, 1), [","]) == "4111,1111,1111,9"
+
+
+def _odd_hidden_and_agree(text, want_counts):
+    red, c = detect.redact(text)
+    assert c == want_counts, (red, c)
+    spans = detect.find_spans(text)
+    assert detect.counts(spans) == c
+    hidden = set(range(len(text))) - set(detect._redact_map(text)[2])
+    assert all(any(s <= k < e for s, e, _, _ in spans) for k in hidden if text[k].isalnum()), spans
+    return red
 
 
 @pytest.mark.parametrize("text,last4", _ODD_CARDS)
 def test_card_with_odd_separators_is_hidden(text, last4):
-    red, c = detect.redact(text)
-    assert c == {"card": 1}, (red, c)
+    red = _odd_hidden_and_agree(text, {"card": 1})
     assert f"[CARD-last4:{last4}]" in red and red.endswith((" end", " 12/30")), red
     assert not re.search(r"\d", red.replace(f"[CARD-last4:{last4}]", "").replace("$12.50", "").replace("12/30", ""))
-    spans = detect.find_spans(text)
-    assert detect.counts(spans) == c
-    hidden = set(range(len(text))) - set(detect._redact_map(text)[2])
-    assert all(any(s <= k < e for s, e, _, _ in spans) for k in hidden if text[k].isdigit()), spans
+
+
+@pytest.mark.parametrize("text,want", [
+    # a short tail or a fifth group after the card: the card's sixteen digits hidden, the tail left, as the round-5
+    # scan leaves it beside a space-grouped card (Card 4111 1111 1111 1111 1111)
+    ("Card 4111/1111/1111/1111/1 end", "Card [CARD-last4:1111]/1 end"),
+    ("Card 4111/1111/1111/1111/12 end", "Card [CARD-last4:1111]/12 end"),
+    ("Card 4111/1111/1111/1111/1111 end", "Card [CARD-last4:1111]/1111 end"),
+    ("Ref 2030/4111/1111/1111/1111 end", "Ref 2030/[CARD-last4:1111] end"),
+    ("Card 4111 1111 1111\n1111 2030", "Card [CARD-last4:1111] 2030"),
+])
+def test_odd_separator_card_beside_other_groups_hides_the_card(text, want):
+    assert _odd_hidden_and_agree(text, {"card": 1}) == want
+
+
+def test_odd_separator_card_with_a_card_inside_shows_no_digits():
+    # 4111 1111 1111 1111 110 passes as a 19-digit card, and so do its first sixteen: which is the card is a guess, so
+    # the tag shows no digits, as the round-5 scan's for the same groups with single spaces
+    card = _luhn_complete("411111111111111111")
+    assert detect.is_card(card) and detect.is_card(card[:16])
+    for gap in ("/", " - ", "\n"):
+        text = "Card " + _grouped(card, (4, 4, 4, 4, 3), [gap]) + " end"
+        assert _odd_hidden_and_agree(text, {"card": 1}) == "Card [CARD] end"
+    assert detect.redact("Card " + _grouped(card, (4, 4, 4, 4, 3), [" "]) + " end")[0] == "Card [CARD] end"
+
+
+def test_double_space_column_of_card_shaped_groups_is_hidden():
+    # accepted false positive (docs/followups.md): Luhn-valid and issuer-prefixed, and a single space already hides it
+    assert _odd_hidden_and_agree("Qty  4201  2033  5179  2931", {"card": 1}) == "Qty  [CARD-last4:2931]"
+    assert detect.redact("Qty 4201 2033 5179 2931")[0] == "Qty [CARD-last4:2931]"
 
 
 @pytest.mark.parametrize("text", [
     "Card 4111/1111/1111/1112 end",  # fails Luhn
     "Card 4111 - 1111 - 1111 - 1112 end",
+    "Card 4111|1111–1111 1112 end",
+    "Card 4111/1111/1111/1112/1 end",  # no 13-19 digit stretch passes
     "Card 1234,5678,9012,3456 end",  # no issuer prefix
     "Total 1,234,567,890,123.45",  # thousands
     "Dates 2030/12/31 and 12/30, 2030_12_31",
@@ -1340,10 +1409,7 @@ def test_card_with_odd_separators_is_hidden(text, last4):
     "Row 12,34,56,78,90,12,34,56",
     "Qty,Price\n1234,5678\n9012,3456",
     "Store 0042  Reg 0003  Trans 0017  Auth 4111",
-    "Card 4111/1111/1111/1111/2030 end",  # cut out of a longer run of groups: left to the round-5 rules
-    "Ref 2030/4111/1111/1111/1111 end",
-    "Card 4111/1111-1111/1111 end",  # mixed separators
-    "Card 4111\n1111\n1111\n1111 end",  # a column of four groups: no separator on any line
+    "Lines\n1234\n5678\n9012\n3456 end",
 ])
 def test_odd_separator_runs_that_are_no_card_stay(text):
     assert detect.find_spans(text) == [] and detect.redact(text) == (text, {})
@@ -1352,13 +1418,10 @@ def test_odd_separator_runs_that_are_no_card_stay(text):
 def test_odd_separator_card_partly_inside_another_span_counts_once():
     # an account label takes the first line's groups; the wrapped rest is still hidden, as a card with no digits
     text = "Acct 4111 1111\n1111 1111 end"
-    red, c = detect.redact(text)
-    assert c == {"account": 1, "card": 1} and red == "Acct [ACCOUNT-last4:1111]\n[CARD] end", (red, c)
-    assert detect.counts(detect.find_spans(text)) == c
+    red = _odd_hidden_and_agree(text, {"account": 1, "card": 1})
+    assert red == "Acct [ACCOUNT-last4:1111]\n[CARD] end", red
 
 
 def test_many_odd_separator_cards_are_counted_each_once():
-    text = "\n".join(t for t, _ in _ODD_CARDS)
-    red, c = detect.redact(text)
-    assert c == {"card": len(_ODD_CARDS)}, c
-    assert detect.counts(detect.find_spans(text)) == c
+    text = "\nItem\n".join(t for t, _ in _ODD_CARDS)
+    _odd_hidden_and_agree(text, {"card": len(_ODD_CARDS)})
