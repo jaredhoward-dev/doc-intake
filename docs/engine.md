@@ -242,7 +242,8 @@ Read these before trusting it:
   number: `, `IBAN (EUR): `) any case is taken, and a letter may be glued to either end (`IBAN: RefDE12...`, `IBAN
   DE12...x`), and its groups may be any size with any whitespace between them: column gaps, tabs and line breaks,
   any number of them, but not a blank line (`IBAN: DE89 3704 0044  0532 0130 00`, `IBAN DE8937 0400 4405 3201
-  3000`, the groups on three lines); it ends at its country's length and must pass mod-97 there. The tag shows no
+  3000`, the groups on three lines), inside the country code and check digits too, up to 40 blanks either side of
+  one line break there (`IBAN: GB 82WEST...`, `IBAN: GB  82` over `WEST...`); it ends at its country's length and must pass mod-97 there. The tag shows no
   characters. A grouped run longer than the country's length is cut to it (`DE89 3704 0044 0532 0130 00 1234` keeps
   the `1234`). It is found after everything else and takes the place of the spans inside it (the `[NUMBER]` the
   long digit run made, an account or member ID label's value), whose counts go with them, so it covers every
@@ -278,31 +279,31 @@ Read these before trusting it:
   each `|` as a space, so a pipe table's columns stay put. A cell is text with no tab and no two spaces in a row; a
   token is a 3 or 4 digit run with only spaces or a line edge beside it; the label's window is its columns on the
   row, give or take 3. Hidden, counted one code each:
-  - each token in the window when the label's line has 3 or more cells with a letter, digits on it or not
-    (`Name   CVV   Exp` over `J Doe  123   12/30`; `Name   CVV   Exp     Page 2`; `| Name | CVV | Exp |` over
-    `| J Doe | 123 | 12/30 |`; `J Doe  123 456  12/30` hides both);
-  - the one token in the window, when it is alone there and the label's line has no digit outside its labels (the
-    `2` of `CVV2` is none) and either 3 or more words, single-spaced or not (`Name CVV Exp` over `J Doe 123
-    12/30`), or 2 cells with no digit in the row's other cells (`Visa    CVV` over `Visa    123`, `Cardholder   CVV`
-    over `J Doe   123`);
-  - with a card number the card detectors find on the row, each token in the window and the row's cell in the
-    label's cell position when it is a token (`Card  CVV` over a card and `123`).
+  - each token in the window when the label's line has no digit outside its labels (the `2` of `CVV2` is none),
+    single-spaced or not (`Name   CVV   Exp` over `J Doe  123   12/30`; `Name CVV Exp` over `J Doe 123 12/30`;
+    `Visa    CVV` over `Visa    123`; `Receipt` then `Visa CVV` over `Auth 1234`; `J Doe  123 456  12/30` hides
+    both);
+  - each token in the window when the label's line has a digit but 3 or more cells with a letter
+    (`Name   CVV   Exp     Page 2`; `| Name | CVV | Exp |` over `| J Doe | 123 | 12/30 |`);
+  - with a card number the card detectors find on the row, every token on the row outside the card, whatever its
+    column (`Card CVV` over a card and `123`), unless the label's line holds a labelled code of its own
+    (`CVV2/CVC2 0514`).
 
-  A code on the line right after its label (`CVV` over `123`) is found as any labelled code is, unless the label's
-  line has 2 or more cells with a letter and the code's line another plain number (not a date): then the rules
-  above decide, so `Total    CVV` over ` 100    200` stays. Also staying: `Total CVV 5 items` over ` 100  200`,
-  `Item   CVV` over `widget   12   9`, `| CVV cable | 123 | 4.99 |` (the label in a row, nothing below). The cost
-  of favouring the code: a quantity in the next column can be taken when the columns sit that close, and a line of
-  prose with no digit over a lone 3 or 4 digit number under its `CVV` holds its file.
+  A code on the line right after its label is found as any labelled code is, whatever else is on that line (`CVV`
+  over `123`; `Name    CVV` over `John    123    456`; `Card ending 1111    CVV` over `123    $45.00`). Staying:
+  `Total CVV 5 items` over ` 100  200` (one cell and a digit), `Item   CVV` over `widget   12   9`, `| CVV cable |
+  123 | 4.99 |` (the label in a row, nothing below). The cost of favouring the code, accepted: figures under a `CVV`
+  header with no digit are taken as codes and hold the file (`Total    CVV` over ` 100    200`, both hidden; `Name
+  CVV Exp` over `J Doe 123 456 789`), and a quantity in the next column can be taken when the columns sit that
+  close.
   It is held like a PIN because a card number with its code is enough to spend on the card, and a bill or
   statement never prints the code; the cost, accepted, is that a 4-digit ID after `CID` or a gate code after
   `security code` holds its file when a card cue sits near. Found after redact's passes, the codes are hidden by
   `find_spans` and `redact` alike and counted once; a code another span already hid (the start of an e-mail
   address) adds nothing. Not found: a code glued to its label (`CVV123`), split by spaces (`CVV: 1 2 3`), more than
-  a few characters or two filler words after it, under a header column it doesn't line up with (a row whose card
-  number is wider than its header, unless the card is found and the code sits in the label's cell position), two
-  or more tokens under a header of fewer than 3 cells (`Name CVV Exp` over `J Doe 123 456 789`), a two-cell header
-  over a row with another number in it, a header with a digit and under 3 cells, or with no label.
+  a few characters or two filler words after it, under a header column it doesn't line up with (a row whose name
+  is wider than its header, with no card found on it), under a header with a digit and under 3 cells, or with no
+  label.
 - **`fields --labels` prints label words and header names from an allowlist only.** It names the words before
   a detector hit only when they are common label words (`?` otherwise), and the mail header a hit sits in only
   when it is a standard one (`From`, `Received`, ...); any other `Word:` line shows as `other`.
