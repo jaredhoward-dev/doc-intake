@@ -40,10 +40,15 @@ Known gaps, each with what was seen. Fake data only in any example.
   account value once more than `find_spans` does, and the long-number pieces around it one fewer (not yet
   diagnosed; its re-scans finding the value again is the likely cause). Only the counts differ. The fuzz test checks
   every other kind for exact agreement and lists these in `COUNT_DRIFT`; a fix drops them from that set. Past
-  5000 cases a rarer drift shows in other kinds too: a 50000-case run has 6 cases (10055, 18160, 24989, 25638,
-  29610, 44354: SSN shapes fused onto digit runs or dash-chained) where `redact` counts one more SSN, ITIN or
-  card than `find_spans`, and one (5831) where a planted e-mail address after a license label's chain of shapes
-  shows. All seven come out the same with the detector from before the odd-separator card rule.
+  5000 cases a rarer drift shows in other kinds too: a 50000-case run has 5 cases (10055, 18160, 24989, 29610,
+  44354: SSN shapes fused onto digit runs or dash-chained) where `redact` counts one more SSN, ITIN or card than
+  `find_spans`, and one (5831) where a planted e-mail address after a license label's chain of shapes shows. All
+  six come out the same with the detector from before the odd-separator card rule.
+- **A card one group per line in an unlabelled list of numbers shows (decided: accepted).** A run of six or more
+  four-digit groups split by line breaks, commas, slashes, bars or underscores reads as a list (store numbers,
+  a row of IDs), and without a card label near it a card in it is found only as a whole line. So a card written
+  one group per line right beside another card or other four-digit groups, with no label, shows (fuzz case
+  48750 of a 50000-case run). Without the rule a list of six store numbers read as a card about 1 time in 10.
 - **A routing number a dash touches shows (found by `tests/test_detect_fuzz.py`).** A 9-digit number that passes
   the ABA checksum is hidden only with no digit or dash on either side, so `ABA-111111118` and `Routing 111111118-`
   come out unchanged (`redact` hides nothing). The fuzz loop keeps dashes away from its routing plants, and
