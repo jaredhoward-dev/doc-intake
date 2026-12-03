@@ -88,3 +88,9 @@ Known gaps, each with what was seen. Fake data only in any example.
   showing: a code split by a dash between longer groups (`CVV 12-3`, a dashed number's shape), a code glued to a
   longer label (`Security code123`), and a table cell whose column doesn't line up with its `CVV`
   header with no card on its row (docs/engine.md, Limits).
+- **Counts that a covering span still loses (round 18, open).** Nothing in these shows and no held file is
+  released; only a count is short. Two cards that `_odd_cards` merges into one value under another label's re-scan
+  (`Client secret: <card>--4111/1111/1111/1111-end`) count one card. A dashed misread card under an address label
+  that hides only part of it (`Address: 12 Main St No.4111-1111-1111-12 CVV 123`) loses its `long-number` count.
+  A code glued to an e-mail (`cvv 123@example.com`) counts as the e-mail only, so it does not hold its file. Fix:
+  count each card inside a merged value on its own, and let a held kind ride on an e-mail span too.
