@@ -27,7 +27,8 @@
   and in groups split by `/`, `_`, `,`, `|`, any dash or whitespace, or one group per line;
   an SSN-shaped group glued to a card run or a plain 10+ digit number by a dash, or fused with no separator
   onto digits (any run), or in a dash-joined chain of such shapes, and counted as an SSN even when an account or
-  card span hides it whole; extraction refuses a figure cut out of a
+  card span hides it whole; an SSN or ITIN split by a space, dot, slash or spaced dash, a labelled EIN
+  split by a space or dot, and a routing number a dash touches; extraction refuses a figure cut out of a
   longer number; a `utility_bill` example profile and route, with a `usage` type for
   its meter reading.
 - Done: a `doctor` command that checks the config, tools, memory cap and model without reading a

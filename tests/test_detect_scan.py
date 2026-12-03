@@ -1498,3 +1498,140 @@ def test_odd_separator_card_partly_inside_another_span_counts_once():
 def test_many_odd_separator_cards_are_counted_each_once():
     text = "\nItem\n".join(t for t, _ in _ODD_CARDS)
     _odd_hidden_and_agree(text, {"card": len(_ODD_CARDS)})
+
+
+# ---------------------------------------------------------------- split SSNs, spaced EINs, dash-touched routing
+_SA, _SG, _SS = SSN.split("-")  # the fake SSN's groups
+_SPLIT_ITIN = ("912", "78", "1234")  # a made-up ITIN shape: area 9xx, group in ITIN_GROUPS
+
+
+def _split_hidden_and_agree(text, want):
+    """Redact text, check its counts are want and find_spans counts the same and covers what redact hides."""
+    red, c = detect.redact(text)
+    spans = detect.find_spans(text)
+    assert c == want, (text, red, c)
+    assert detect.counts(spans) == c, (text, spans, c)
+    _, _, kept = detect._redact_map(text)
+    covered = {k for s, e, _, _ in spans for k in range(s, e)}
+    kept = set(kept)
+    assert all(k in covered for k, ch in enumerate(text) if ch.isalnum() and k not in kept), (text, spans)
+    return red
+
+
+@pytest.mark.parametrize("sep", [" ", ".", "/", " - "])
+@pytest.mark.parametrize("head, tail", [("Ref ", ""), ("", " end"), ("Qty ", " Total $1.00"), ("1. ", "."),
+                                        ("Name: Smith\n", "\n"), ("(", ")")])
+def test_an_unlabelled_split_ssn_is_hidden(sep, head, tail):
+    text = head + sep.join((_SA, _SG, _SS)) + tail
+    red = _split_hidden_and_agree(text, {"ssn": 1})
+    assert red == head + "[SSN]" + tail, red
+
+
+@pytest.mark.parametrize("sep", [" ", ".", "/", " - "])
+def test_an_unlabelled_split_itin_is_hidden(sep):
+    red = _split_hidden_and_agree("Ref " + sep.join(_SPLIT_ITIN) + " end", {"itin": 1})
+    assert red == "Ref [ITIN] end", red
+
+
+def test_a_labelled_split_ssn_still_counts_once():
+    red = _split_hidden_and_agree(f"SSN {_SA} {_SG} {_SS}", {"ssn": 1})
+    assert red == "SSN [SSN]", red
+
+
+def test_an_account_value_that_is_a_split_ssn_shows_no_digits():
+    # the account label takes the spaced shape: the tag would show the SSN's last four
+    red = _split_hidden_and_agree(f"Acct {_SA} {_SG} {_SS}", {"account": 1, "ssn": 1})
+    assert red == "Acct [ACCOUNT]", red
+
+
+@pytest.mark.parametrize("text", [
+    f"1 {_SA} {_SG} {_SS} 2",            # cut out of a longer run
+    f"12 {_SA} {_SG} {_SS}",              # a digit group before it
+    f"{_SA} {_SG} {_SS} 2",               # or after it
+    f"{_SA}.{_SG}.{_SS}.5",               # a four-part version string
+    f"1/{_SA}/{_SG}/{_SS}",
+    f"1 - {_SA} - {_SG} - {_SS}",
+    f"{_SA} {_SG}.{_SS}",                 # mixed separators
+    f"{_SA}  {_SG}  {_SS}",               # a column gap is no split shape
+    f"{_SA}-{_SG} {_SS}",
+    "Ref 000 12 3456", "Ref 666 12 3456", "Ref 123 00 4567", "Ref 123 45 0000", "Ref 912 10 1234",  # invalid
+    "Tel 520 555 0142",                # 3-3-4: a phone number
+])
+def test_split_shapes_that_are_no_ssn_stay(text):
+    red, c = detect.redact(text)
+    assert "ssn" not in c and "itin" not in c, (text, red, c)
+    assert not any(k in ("ssn", "itin") for _, _, k, _ in detect.find_spans(text)), text
+
+
+@pytest.mark.parametrize("text", ["Version 123.45.6789", "Qty 123 45 6789", "Ref 123/45/6789"])
+def test_a_valid_split_shape_in_other_text_is_hidden_as_an_ssn(text):
+    # the cost, accepted: a version string or a row of quantities in a valid 3-2-4 split reads as an SSN
+    red = _split_hidden_and_agree(text, {"ssn": 1})
+    assert "[SSN]" in red and "6789" not in red, red
+
+
+def test_several_split_ssns_are_counted_each_once():
+    text = "\n".join(f"Ref {sep.join((_SA, _SG, _SS))}" for sep in (" ", ".", "/", " - "))
+    red = _split_hidden_and_agree(text, {"ssn": 4})
+    assert _SS not in red, red
+
+
+@pytest.mark.parametrize("label", ["EIN", "EIN:", "EIN #", "FEIN", "Employer ID No.", "Employer ID", "employer "
+                                   "identification number", "Federal Tax ID", "Fed. Tax ID:", "Federal Employer ID"])
+@pytest.mark.parametrize("sep", [" ", "."])
+def test_a_labelled_ein_split_by_a_space_or_dot_is_hidden(label, sep):
+    a, b = EIN.split("-")
+    red = _split_hidden_and_agree(f"{label} {a}{sep}{b} end", {"ein": 1})
+    assert red == f"{label} [EIN] end", red
+
+
+def test_a_dashed_ein_is_still_hidden_once():
+    red = _split_hidden_and_agree(f"EIN {EIN}", {"ein": 1})
+    assert red == "EIN [EIN]", red
+
+
+@pytest.mark.parametrize("text", ["Ref 12 3456789", "Qty 12 3456789", "EIN 12 3456789 0", "EIN 1 12 3456789",
+                                  "EIN 12 34567890", "Einstein 12 3456789", "Rein 12 3456789"])
+def test_a_split_ein_without_its_label_or_touched_by_digits_stays(text):
+    red, c = detect.redact(text)
+    assert "ein" not in c, (text, red, c)
+    assert not any(k == "ein" for _, _, k, _ in detect.find_spans(text)), text
+
+
+@pytest.mark.parametrize("text, want", [
+    (f"ABA-{ROUTING} end", "ABA-[ROUTING] end"),
+    (f"Routing {ROUTING}- end", "Routing [ROUTING]- end"),
+    (f"ABA-{ROUTING}-22", "ABA-[ROUTING]-22"),
+    (f"RTN--{ROUTING}", "RTN--[ROUTING]"),
+    (f"12-{ROUTING}", "12-[ROUTING]"),
+])
+def test_a_routing_number_a_dash_touches_is_hidden(text, want):
+    red = _split_hidden_and_agree(text, {"routing": 1})
+    assert red == want, red
+
+
+@pytest.mark.parametrize("text", [f"ABA-{ROUTING}0", f"ABA-1{ROUTING}", "ABA-111111119 end", "Ref-123456789 end"])
+def test_a_dash_touched_nine_digit_run_that_is_no_routing_number(text):
+    red, c = detect.redact(text)
+    assert "routing" not in c, (text, red, c)
+
+
+def test_an_account_tag_over_a_dash_touched_routing_number_shows_no_digits():
+    red = _split_hidden_and_agree(f"Acct ABA-{ROUTING}", {"account": 1})
+    assert red == "Acct ABA-[ACCOUNT]", red
+
+
+def test_a_dash_touched_routing_number_in_a_transport_header_stays():
+    text = f"Received: from mx-{ROUTING}.example.net\nSubject: hi\n\nbody"
+    red, c = detect.redact(text)
+    assert "routing" not in c, (red, c)
+
+
+def test_a_dash_touched_routing_number_a_fused_run_reaches_into_is_hidden_whole():
+    # the SSN is fused onto 12 digits; its neighbour run reaches 19 digits leftwards, across the dash, and stops
+    # inside the routing number: the two digits it left are hidden as the routing number, counted once
+    text = f"Ref {ROUTING}-221234567890{SSN} end"
+    red, c = detect.redact(text)
+    assert not re.search(r"\d", red), red
+    assert c.get("routing") == 1 and c.get("ssn") == 1, c
+    assert detect.counts(detect.find_spans(text)) == c

@@ -1,8 +1,9 @@
 """Seeded random fuzzing of the detectors, standard library only (stands in for ClusterFuzzLite until pip is allowed).
 
 Each case is receipt-like filler (words, amounts, dates, dashes, digit runs, punctuation, newlines) with fake values
-planted in it: valid SSN and ITIN shapes (alone, fused onto digits, dash-touched, chained), Luhn-valid card numbers
-with issuer prefixes (plain or grouped), routing numbers that pass the ABA checksum, e-mail addresses and phone numbers,
+planted in it: valid SSN and ITIN shapes (alone, fused onto digits, dash-touched, chained, or split by a space, dot,
+slash or spaced dash), Luhn-valid card numbers with issuer prefixes (plain or grouped), routing numbers that pass the
+ABA checksum (a dash may touch them), e-mail addresses and phone numbers,
 each in a context the detectors promise to hide it in (docs/engine.md, Limits). For every case:
 
 1. no letter or digit of a planted value is left showing by redact, and its text never appears in the output;
@@ -132,8 +133,13 @@ SSN_LEFT = SAFE + ["", "", "-", "--", "ORD-", "Smith--", "1", "12345", "Item 123
                    "2030-12-31-", "Ref ", "x", "SSN: ", "Acct 12345", "DL 12345"]
 SSN_RIGHT = SAFE + ["", "", "-", "-Smith", "12", "1111111111", "-12", "/1234", "-30722", "--12", " -12"]
 CARD_LEFT = SAFE + ["", "Card ", "x", "#", "12", "-"]
-ROUTING_LEFT = SAFE + ["", "ABA ", "RTN: ", "x", "12"]  # never a dash: see test_dash_touched_routing_number_shows
-ROUTING_RIGHT = SAFE + ["", "x", "12"]
+ROUTING_LEFT = SAFE + ["", "ABA ", "RTN: ", "x", "12", "-", "ABA-", "--", "12-"]
+ROUTING_RIGHT = SAFE + ["", "x", "12", "-", "-22", "--", "- "]
+# A split SSN (one space, dot or slash, or a spaced dash, in both gaps) is hidden only when no digit group touches it,
+# so its contexts end in a character no touching gap holds: filler digits beside them can't reach the shape.
+SPLIT_GAPS = [" ", ".", "/", " - "]
+SPLIT_LEFT = ["Ref ", "SSN ", ": ", " (", "\n", "Smith ", "# ", "Qty "]
+SPLIT_RIGHT = [" end", ")", ", ", "\n", "; ", " x"]
 
 
 # Gaps a card may be written with that _CARD doesn't take (detect._odd_cards), and the plain ones it does, mixed in.
@@ -208,6 +214,11 @@ def _plant(rng):
         kind = detect.ssn_kind(*value.split("-"))
         left, right = rng.choice(SSN_LEFT), rng.choice(SSN_RIGHT)
         return left + value + right, [(len(left), len(value), kind)]
+    if r < 0.42:  # a valid shape split by a space, dot, slash or spaced dash, the same in both gaps
+        value = (_ssn(rng) if rng.random() < 0.75 else _itin(rng)).replace("-", rng.choice(SPLIT_GAPS))
+        kind = detect.ssn_kind(*re.findall(r"\d+", value))
+        left, right = rng.choice(SPLIT_LEFT), rng.choice(SPLIT_RIGHT)
+        return left + value + right, [(len(left), len(value), kind)]
     if r < 0.50:  # a dash-joined chain of shapes holding at least one valid one
         links = []
         for _ in range(rng.randint(2, 5)):
@@ -258,13 +269,9 @@ def _case(index):
         for _ in range(rng.randint(0, 8)):
             text += _filler(rng)
         piece, found = _plant(rng)
-        if found[0][2] == "routing" and text.endswith("-") and piece[0].isdigit():
-            text += " "  # filler's dash would touch it: the known gap below, kept out of the loop
         base = len(text)
         text += piece
         plants += [(base + o, base + o + n, k) for o, n, k in found]
-        if found[0][2] == "routing" and piece[-1].isdigit():
-            text += " "
     for _ in range(rng.randint(0, 6)):
         text += _filler(rng)
     if rng.random() < 0.5:  # a plant at a line edge: the text's very start or end, nothing before or after it
@@ -383,7 +390,8 @@ def test_cases_plant_what_they_say():
                 assert re.search(r"\d{4}\D", v) and not detect.is_card(d), (index, v)
                 assert detect.card_prefix_ok(d) == (kind == "long-number"), (index, v)
             elif kind in ("ssn", "itin"):
-                assert re.fullmatch(r"\d{3}-\d{2}-\d{4}", v) and detect.ssn_kind(*v.split("-")) == kind, (index, v)
+                assert re.fullmatch(r"\d{3}(-| - |[ ./])\d{2}\1\d{4}", v), (index, v)
+                assert detect.ssn_kind(*re.findall(r"\d+", v)) == kind, (index, v)
             elif kind == "card":
                 assert detect.is_card(re.sub(r"\D", "", v)), (index, v)
             elif kind == "routing":
@@ -397,11 +405,3 @@ def test_cases_plant_what_they_say():
 def test_fuzz_case_is_reproducible():
     assert _case(7) == _case(7)
     assert _case(7) != _case(8)
-
-
-@pytest.mark.xfail(strict=True, reason="a valid routing number a dash touches is not found (_NINE's (?<![\\d-]) and "
-                                       "(?![\\d-])); found by this fuzz test, see docs/followups.md")
-@pytest.mark.parametrize("text", ["ABA-111111118 end", "Routing 111111118- end"])
-def test_dash_touched_routing_number_shows(text):
-    red, _ = detect.redact(text)
-    assert "111111118" not in red, red
