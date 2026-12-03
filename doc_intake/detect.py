@@ -1632,7 +1632,8 @@ def _card_codes(text):
     labels (Visa CVV over Auth 1234), or 3 or more cells with a letter whatever digits it has (Name   CVV   Exp
     Page 2); a header like Total CVV 5 items, one cell and a digit, hides nothing below it. When the card detectors
     find a card on the row, every token on the row outside the card is hidden, whatever its column (Card CVV over a
-    card and its code), unless the label's line holds a labelled code of its own (CVV2/CVC2 0514). Near-linear: one pass per pattern, a look at each header and row line once, bisection."""
+    card and its code), unless the label's line holds a labelled code of its own (CVV2/CVC2 0514). Last, the union
+    with round 15's table rule (_card_codes_r15_table), so no narrowing of these rules hides less than it did. Near-linear: one pass per pattern, a look at each header and row line once, bisection."""
     found = []
     cues = None
 
@@ -1654,7 +1655,8 @@ def _card_codes(text):
         i = bisect.bisect_left(cues, lo)
         return i < len(cues) and cues[i] < hi
 
-    inline = []  # the labels with a code after them: no column headers
+    inline = []  # the labels with a code after them on their own line: no column headers
+    every = []  # the labels with a code after them, the next line's too: round 15's table rule skips these
     coded = []  # the lines holding a labelled code (their starts): no header for the card rule below
     for m in _CARD_CODE.finditer(text):
         note = m.group(3)
@@ -1662,6 +1664,7 @@ def _card_codes(text):
                 not cued(m.start(), m.end(), m.group(2).lower().startswith("verification")):
             continue
         found.append((m.start(4), m.end(4)))
+        every.append(m.start())
         if "\n" not in text[m.start():m.start(4)]:  # a code on the next line: the table rules still look below
             inline.append(m.start())
             coded.append(text.rfind("\n", 0, m.start()) + 1)
@@ -1726,11 +1729,53 @@ def _card_codes(text):
             found += window
         if card:  # a card on the row: every token on it outside the card, whatever its column
             found += tokens
+    found += _card_codes_r15_table(text, every, cued)  # the union: never less than round 15 hid
     out = []
     for s, e in sorted(set(found)):
         if not out or s >= out[-1][1]:
             out.append((s, e))
     return out
+
+
+def _card_codes_r15_table(text, inline, cued):
+    """[(start, end)]: round 15's table rule (887ad68), kept whole so the card-code spans are never fewer than it
+    found; _card_codes takes the union with its own rules. A header label (_CODE_HEAD) whose _CARD_CODE match
+    (starts in inline, sorted) found no code, cued (_card_codes' cue check) for CID and CSC, on any line: each 3 or 4
+    digit token on the next non-empty line whose columns overlap the label's, give or take 3. Don't narrow it."""
+    found = []
+    # the table layout: one look at the next non-empty line per header line, its cells found once
+    below = {}
+    for m in _CODE_HEAD.finditer(text):
+        i = bisect.bisect_left(inline, m.start())
+        if (i < len(inline) and inline[i] == m.start()) or (m.group(2) and not cued(m.start(), m.end(), False)):
+            continue
+        ls = text.rfind("\n", 0, m.start()) + 1
+        if ls not in below:
+            k, nxt = text.find("\n", m.end()), None
+            while k != -1:
+                e2 = text.find("\n", k + 1)
+                e2 = len(text) if e2 == -1 else e2
+                if text[k + 1:e2].strip():
+                    nxt = k + 1
+                    break
+                k = -1 if e2 == len(text) else e2
+            cells = []
+            if nxt is not None:
+                end = text.find("\n", nxt)
+                end = len(text) if end == -1 else end
+                cells = [(c.start(), c.end()) for c in _CODE_CELL.finditer(text, nxt, end)]
+            below[ls] = (nxt, cells)
+        nxt, cells = below[ls]
+        if nxt is None:
+            continue
+        a, z = nxt + m.start() - ls - 3, nxt + m.end() - ls + 3  # the label's columns, on the line below
+        i = bisect.bisect_right(cells, (a, len(text)))  # cells are disjoint: the first one that may end past a
+        i = max(0, i - 1)
+        while i < len(cells) and cells[i][0] < z:
+            if a < cells[i][1]:
+                found.append(cells[i])
+            i += 1
+    return found
 
 
 def _header_row(line):
