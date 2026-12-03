@@ -24,8 +24,12 @@ PIECES = SSNS + [ITIN, _ssn("666", "45", "6789"), "4111-1111-1111-1111", "411111
                  "4111-1111-1111-1112", "4111 1111 1111 1111 912", "12345678901", "9999999999", "1234567890",
                  "123456789", "12345", "12345678", "30722", "2030", "12/29", "01/02/1990", "12.50", "3.00", "912",
                  "12-3456789", "212-555-0142", "111111118", "someone@example.com", "@example.com", "1234 5678 9012",
-          "1M8GDM9AXKP042788", "X1234567", "hunter22", "abcdEFGH12345678", "12 Elm Street\nSpringfield, IL 62704"]
-LABELS = ["Account: ", "Acct # ", "SSN: ", "SSN ", "TIN: ", "Social Security Number: ", "Driver license ", "DL ",
+          "1M8GDM9AXKP042788", "X1234567", "hunter22", "abcdEFGH12345678", "12 Elm Street\nSpringfield, IL 62704",
+          # published example IBANs, not real accounts: compact, grouped, and wrapped across a line
+          "GB82WEST12345698765432", "DE89 3704 0044 0532 0130 00", "FR14-2004-1010-0505-0001-3M02-606",
+          "NL91.ABNA.0417.1643.00", "GB82 WEST 1234\n5698 7654 32"]
+LABELS = ["IBAN: ", "Account: ", "Acct # ", "SSN: ", "SSN ", "TIN: ", "Social Security Number: ", "Driver license ",
+          "DL ",
           "DOB: ", "EIN ", "Phone ", "Card ", "Ref ", "Member ID ", "someone", "Password: ", "Client secret: ",
           "Passport ", "VIN ", "Address: ", ""]
 JOINS = ["-", "-", ".", " ", "/", "--", "- ", "", "\n"]

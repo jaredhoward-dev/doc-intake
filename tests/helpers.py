@@ -17,8 +17,9 @@ ROUTING = "111111118"            # 3-7-1 checksum passes, prefix 11 is valid; no
 ACCOUNT = "12345678901"
 EIN = "12-3456789"
 MBI = "1EG4-TE5-MK73"            # CMS's published example format
+IBAN = "GB82WEST12345698765432"  # the IBAN registry's published example, not a real account
 FAKES = [SSN, CARD, CARD_SPACED, ROUTING, ACCOUNT, EIN, MBI, "C12345678", "XYZ123456789", "00123456",
-         "someone@example.com", "hunter22"]
+         "someone@example.com", IBAN, "hunter22"]
 
 
 def mode(p):

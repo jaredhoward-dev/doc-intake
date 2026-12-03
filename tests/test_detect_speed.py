@@ -259,3 +259,23 @@ def test_many_split_ssns_beside_bare_numbers_are_fast():
     spans, took = _timed(detect.find_spans, page)
     assert detect.counts(spans) == c
     assert took < BOUND_S, f"find_spans took {took:.1f}s"
+
+
+def test_many_ibans_and_long_group_runs_are_fast():
+    # 20k IBAN lines (a published example, not a real account) and a 40k-group run of IBAN-like 4-character groups:
+    # the IBAN pattern's repeats are bounded, so each start is tried over a few dozen characters at most
+    n = 20000
+    page = "\n".join(f"IBAN GB82 WEST 1234 5698 7654 32 Ref {i}" for i in range(n))
+    spans, took = _timed(detect.find_spans, page)
+    assert detect.counts(spans) == {"iban": n}
+    assert took < BOUND_S, f"find_spans took {took:.1f}s"
+    (red, c), took = _timed(detect.redact, page)
+    assert c == {"iban": n} and "WEST" not in red
+    assert took < 2 * BOUND_S, f"redact took {took:.1f}s"
+    run = "Ref " + " ".join("GB82" for _ in range(40000)) + " end"
+    spans, took = _timed(detect._iban_spans, run)
+    assert spans == [] and took < BOUND_S
+    # every start tries a line break with up to 40 blanks on each side, once: bounded, so still linear
+    gaps = "".join("GB82 WEST" + " " * 40 + "\n" + " " * 40 for _ in range(20000))
+    spans, took = _timed(detect._iban_spans, gaps)
+    assert spans == [] and took < BOUND_S, f"_iban_spans took {took:.1f}s"

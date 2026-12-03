@@ -18,7 +18,7 @@ import host
 from doc_intake import detect, fingerprints, places, reader, tasks
 from doc_intake.config import CFG
 from doc_intake.places import DocError
-from helpers import ACCOUNT, CARD, CARD_SPACED, EIN, FAKES, MBI, ROUTING, SSN, drop, inbox, mode, run
+from helpers import ACCOUNT, CARD, CARD_SPACED, EIN, FAKES, IBAN, MBI, ROUTING, SSN, drop, inbox, mode, run
 
 INBOX = host.INBOX
 STATE = host.STATE
@@ -63,6 +63,7 @@ def test_approve_refuses_without_a_terminal(rec, capsys):
     ("-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----", "private-key"),
     ("otpauth://totp/Example:me?secret=JBSWY3DPEHPK3PXP", "2fa"),
     ("Save these backup codes", "2fa"),
+    (f"IBAN {IBAN}", "iban"),
 ])
 def test_each_detector(text, kind):
     assert kind in detect.counts(detect.find_spans(text))
@@ -708,15 +709,15 @@ def test_redaction_leaves_no_fake_value():
                       "Employee ID 00123456", f"EIN {EIN}", "someone@example.com",
                       "Visa 5555.5555.5555.4444", "Amex 3782.822463.10005",
                       "Visa,6011.1111.1111.1117,12/30", "Mixed 5555 5555.5555-4444",
-                      "Cards 4111 1111 1111 1111 5555 5555 5555 4444", "ID-3782 822463 10005"])
+                      "Cards 4111 1111 1111 1111 5555 5555 5555 4444", "ID-3782 822463 10005", f"IBAN {IBAN}"])
     red, c = detect.redact(text)
     for v in FAKES[:-1] + ["5555.5555", "822463", "10005", "6011", "5555 5555"]:
         assert v not in red
     assert "[CARD-last4:1111]" in red and "[ACCOUNT-last4:8901]" in red and "[SSN]" in red
     assert "Visa [CARD-last4:4444]\n" in red and "Amex [CARD-last4:0005]\n" in red
     assert "Visa,[CARD-last4:1117],12/30" in red and "Mixed [CARD-last4:4444]" in red
-    assert "Cards [CARD-last4:1111] [CARD-last4:4444]" in red and red.endswith("ID-[CARD-last4:0005]")
-    assert c["ssn"] == 1 and c["card"] == 8
+    assert "Cards [CARD-last4:1111] [CARD-last4:4444]" in red and "\nID-[CARD-last4:0005]\n" in red
+    assert c["ssn"] == 1 and c["card"] == 8 and c["iban"] == 1 and "IBAN [IBAN]" in red
 
 
 # ---------------------------------------------------------------- scan and held
@@ -1786,3 +1787,217 @@ def test_scan_holds_a_card_with_its_security_code(rec, capsys):
     out = capsys.readouterr().out
     assert "HELD card.txt" in out and "card-code 1" in out and "cvv 123" not in out
     assert (rec / INBOX / ".held" / "card.txt").exists()
+
+
+# ---------------------------------------------------------------- IBANs (ISO 13616, mod-97), hidden whole
+# Published documentation examples (the IBAN registry's and banks' own), not real accounts.
+IBAN_GB, IBAN_DE, IBAN_FR, IBAN_NL = ("GB82WEST12345698765432", "DE89370400440532013000",
+                                      "FR1420041010050500013M02606", "NL91ABNA0417164300")
+
+
+def _iban_groups(iban, sep=" "):
+    return sep.join(iban[i:i + 4] for i in range(0, len(iban), 4))
+
+
+@pytest.mark.parametrize("text, want", [
+    (f"IBAN {_iban_groups(IBAN_GB)}", "IBAN [IBAN]"),
+    ("NO9386011117947", "[IBAN]"),  # synthetic, the shortest country length (15), a last group of 3
+    (_iban_groups("NO9386011117947"), "[IBAN]"),
+    (f"SSN {SSN.replace('-', ' ')} IBAN {IBAN_GB}", "SSN [SSN] IBAN [IBAN]"),
+    (IBAN_GB, "[IBAN]"),
+    (f"Pay to {IBAN_DE} by Friday", "Pay to [IBAN] by Friday"),
+    (_iban_groups(IBAN_DE), "[IBAN]"),
+    (IBAN_FR, "[IBAN]"),
+    (_iban_groups(IBAN_FR), "[IBAN]"),  # its letter M in the middle of the digits
+    (IBAN_NL, "[IBAN]"),
+    (f"IBAN: {_iban_groups(IBAN_NL)}, BIC ABNANL2A", "IBAN: [IBAN], BIC ABNANL2A"),
+    (_iban_groups(IBAN_GB, "-"), "[IBAN]"),
+    (_iban_groups(IBAN_GB, " "), "[IBAN]"),
+    (f"iban: {IBAN_GB.lower()}", "iban: [IBAN]"),  # lower case right after an IBAN label
+    (f"IBAN {_iban_groups(IBAN_DE.lower())}", "IBAN [IBAN]"),
+    (f"({IBAN_GB})", "([IBAN])"),
+    (f"Acct {IBAN_GB}", "Acct [IBAN]"),  # an account label: the IBAN, not an account tag with its last four
+    (f"Policy {IBAN_NL}", "Policy [IBAN]"),  # a member-id span over the same characters goes too
+    (f"{_iban_groups(IBAN_DE)} 1234 end", "[IBAN] 1234 end"),  # a group past the country's length is no part of it
+    (f"IBAN {IBAN_GB}\nIBAN {IBAN_DE}", "IBAN [IBAN]\nIBAN [IBAN]"),
+])
+def test_iban_is_hidden_whole(text, want):
+    n = want.count("[IBAN]")
+    red = _split_hidden_and_agree(text, {"iban": n, **({"ssn": 1} if "[SSN]" in want else {})})
+    assert red == want, red
+    for iban in (IBAN_GB, IBAN_DE, IBAN_FR, IBAN_NL):
+        assert iban[:4] not in red and iban[:4].lower() not in red
+
+
+@pytest.mark.parametrize("iban", [IBAN_GB, IBAN_DE, IBAN_FR, IBAN_NL])
+def test_iban_checksum(iban):
+    assert detect.iban_ok(iban) and detect.iban_ok(iban.lower())
+    k = len(iban) - 2  # a digit near the end: change it and mod-97 fails
+    for d in "0123456789":
+        if d != iban[k]:
+            assert not detect.iban_ok(iban[:k] + d + iban[k + 1:]), d
+    assert not detect.iban_ok(iban[:4] + iban[5:])  # one character short of the country's length
+    assert not detect.iban_ok(iban + "0")
+
+
+def _bad_digit(iban):
+    k = len(iban) - 2
+    return iban[:k] + str((int(iban[k]) + 1) % 10) + iban[k + 1:]
+
+
+@pytest.mark.parametrize("text", [
+    "GB82", "Ref GB82 total", "DE12 ABCD",  # a word, or too short
+    "AB12CDEF3456",  # a product code
+    "SKU XY12 3456 7890 1234 5678",  # no such country
+    _bad_digit(IBAN_GB), _iban_groups(_bad_digit(IBAN_DE)), _bad_digit(IBAN_FR), _iban_groups(_bad_digit(IBAN_NL)),
+    IBAN_GB.lower(), _iban_groups(IBAN_DE.lower()),  # lower case with no IBAN label
+    IBAN_GB + "7", IBAN_NL[:-1],  # one longer or shorter than the country's length
+    "x" + IBAN_GB, IBAN_GB + "x",  # inside a longer word
+    "GB82 WEST-1234 5698 7654 32",  # mixed separators
+    "GB82  WEST  1234  5698  7654  32",  # double spaces: column gaps
+    "NO0000000000040", "NO0100000000022", "NO9900000000004",  # mod-97 passes, but check digits 00, 01 and 99 can't be
+])
+def test_iban_false_positives_stay(text):
+    red, c = detect.redact(text)
+    assert "iban" not in c and "iban" not in detect.counts(detect.find_spans(text)), (text, red, c)
+
+
+def test_iban_digits_still_hidden_where_it_fails():
+    # a failing IBAN keeps the round-5 behaviour: its long digit run is hidden as a number
+    red, c = detect.redact(_bad_digit(IBAN_GB))
+    assert red == "GB82WEST[NUMBER]" and c == {"long-number": 1}
+
+
+def test_iban_beside_other_values_counts_each_once():
+    text = f"SSN {SSN} IBAN {IBAN_GB} Card {CARD} Acct {ACCOUNT}"
+    red, c = detect.redact(text)
+    spans = detect.find_spans(text)
+    assert c == detect.counts(spans)
+    assert c["iban"] == 1 and c["ssn"] == 1 and c["card"] == 1 and c["account"] == 1, c
+    assert "IBAN [IBAN] Card" in red
+
+
+def test_iban_a_span_crossing_it_keeps_and_the_rest_is_hidden():
+    # an e-mail address runs on from the IBAN's last group: the address keeps its span, the groups before it are
+    # hidden, the IBAN counted once
+    text = _iban_groups(IBAN_GB) + "@example.com"
+    red = _split_hidden_and_agree(text, {"iban": 1, "long-number": 1, "email": 1})
+    assert not re.search(r"\d", red) and "GB82" not in red and "WEST" not in red, red
+    assert detect.counts(detect.find_spans(text))["iban"] == 1
+
+
+def test_iban_inside_held_value_stays_held():
+    # the password's span hides it whole and keeps its tag; the IBAN is still counted, once, riding on that span
+    text = f"password: {IBAN_GB}"
+    red, c = detect.redact(text)
+    assert red == "[SECRET]" and c == {"password": 1, "iban": 1} == detect.counts(detect.find_spans(text))
+    assert detect.has_credentials(c)
+
+
+def test_iban_find_spans_covers_it_with_one_span():
+    text = f"Pay {_iban_groups(IBAN_FR)} now"
+    spans = detect.find_spans(text)
+    assert [(s, e, k, t) for s, e, k, t in spans] == [(4, 4 + len(_iban_groups(IBAN_FR)), "iban", "[IBAN]")]
+
+
+# ---------------------------------------------------------------- IBANs: more separators, labels, glue, a line break
+@pytest.mark.parametrize("sep", ["\t", ".", "/", " ", " "])
+def test_iban_other_separators(sep):
+    for iban in (IBAN_GB, IBAN_FR, "NO9386011117947"):
+        text = f"Pay {_iban_groups(iban, sep)} now"
+        red = _split_hidden_and_agree(text, {"iban": 1})
+        assert red == "Pay [IBAN] now", red
+
+
+@pytest.mark.parametrize("text, want", [
+    (f"IBAN number: {IBAN_GB.lower()}", "IBAN number: [IBAN]"),
+    (f"IBAN no.: {IBAN_GB}", "IBAN no.: [IBAN]"),
+    (f"IBAN (EUR): {_iban_groups(IBAN_DE.lower())}", "IBAN (EUR): [IBAN]"),
+    (f"IBAN {IBAN_DE}x", "IBAN [IBAN]x"),  # glued to a trailing letter, after a label
+    (f"IBAN {_iban_groups(IBAN_GB)}x", "IBAN [IBAN]x"),
+    (f"IBAN: Ref{IBAN_DE}", "IBAN: Ref[IBAN]"),  # glued to a leading letter, after a label
+    (f"IBAN {_iban_groups(IBAN_GB)[:14]}\n{_iban_groups(IBAN_GB)[15:]} end", "IBAN [IBAN] end"),  # one line break
+    (f"{_iban_groups(IBAN_DE)[:9]}  \n  {_iban_groups(IBAN_DE)[10:]}", "[IBAN]"),
+    (f"IBAN {_iban_groups(IBAN_FR, '.')[:19]}\r\n{_iban_groups(IBAN_FR, '.')[20:]}.", "IBAN [IBAN]."),
+])
+def test_iban_after_a_label_glued_or_wrapped(text, want):
+    red = _split_hidden_and_agree(text, {"iban": 1})
+    assert red == want, red
+
+
+@pytest.mark.parametrize("text", [
+    # glued to a letter with no label: no IBAN (a long number hides its digits)
+    f"Ref{IBAN_DE}", f"{IBAN_DE}x", f"x{_iban_groups(IBAN_GB)}",
+    f"IBAN is on the back page of the form {IBAN_GB.lower()}",  # the label too far before it
+    f"IBAN\n{IBAN_GB.lower()}",  # the label on another line
+    f"IBAN {IBAN_DE}5", f"IBAN 5{IBAN_DE}",  # a digit glued to it, even after a label
+    f"{_iban_groups(IBAN_GB)[:9]}\n{_iban_groups(IBAN_GB)[10:14]}\n{_iban_groups(IBAN_GB)[15:]}",  # two line breaks
+    f"{_iban_groups(IBAN_GB)[:9]}\n\n{_iban_groups(IBAN_GB)[10:]}",  # a blank line between
+    "GB82.WEST/1234.5698.7654.32",  # mixed separators
+    "Version 1.2.3.4 AB12.CDEF.3456", "Total 12.34/56.78 on 01/02/2030", "Ref GB82.12.34", "DE12/ABCD/2030",
+    "Tab\tGB82\tWEST\tTotal", "SKU AB12.CDEF.3456.7890.1234.56",
+])
+def test_iban_new_shapes_false_positives_stay(text):
+    red, c = detect.redact(text)
+    assert "iban" not in c and "iban" not in detect.counts(detect.find_spans(text)), (text, red, c)
+
+
+def test_scan_counts_an_iban_and_files_it(rec, capsys):
+    # an IBAN is no secret material: the file is not held; scan prints the count, never the value
+    drop(rec, "wire.txt", f"Wire transfer\nIBAN {_iban_groups(IBAN_GB)}\nTotal $12.50\n")
+    run(["scan"])
+    out = capsys.readouterr().out
+    assert "iban 1" in out and "HELD" not in out, out
+    assert IBAN_GB not in out and "GB82" not in out and "WEST" not in out and "5698" not in out, out
+    assert not (rec / INBOX / ".held" / "wire.txt").exists()
+    assert not detect.has_credentials(detect.counts(detect.find_spans(f"IBAN {IBAN_GB}")))
+
+
+def test_iban_after_a_value_redact_takes_in_a_second_pass():
+    # a license value takes the first shape and its dash; the second shape is only found by redact's next pass
+    text = f"DL 12345273-81-6495-531-72-4086 IBAN {IBAN_GB}"
+    red, c = detect.redact(text)
+    spans = detect.find_spans(text)
+    assert c == detect.counts(spans) and c["iban"] == 1, (red, c)
+    assert red.endswith(" IBAN [IBAN]") and "4086" not in red and "6495" not in red, red
+    _split_hidden_and_agree(text, c)
+
+
+@pytest.mark.parametrize("text, want, counted", [
+    (f"{IBAN_GB} {IBAN_DE}", "[IBAN] [IBAN]", {"iban": 2}),
+    (f"{_iban_groups(IBAN_GB)}\n{_iban_groups(IBAN_NL)}", "[IBAN]\n[IBAN]", {"iban": 2}),
+    (f"IBAN {IBAN_GB},{IBAN_DE}", "IBAN [IBAN],[IBAN]", {"iban": 2}),
+    # an address runs over both: it keeps its span and nothing of either shows; each IBAN still counts once
+    (f"{IBAN_GB}.{IBAN_NL}@example.com", "[EMAIL]", {"email": 1, "iban": 2}),
+])
+def test_two_ibans_side_by_side(text, want, counted):
+    red = _split_hidden_and_agree(text, counted)
+    assert red == want, red
+
+
+def test_redact_ibans_merges_ibans_with_only_hidden_characters_between():
+    # two IBANs whose spans go, with no character left showing between them (a tag sat there): one [IBAN] each
+    # would have nowhere to go, so the two become one tag, and nothing between them shows
+    out = list("a ") + ["[", "N", "]"] + ["[", "M", "]"] + list(" z")
+    kept = [0, 1, 50, 51]  # positions in a 52-character text: "a " ... " z"
+    kept_at = {0: 0, 1: 1, 50: 8, 51: 9}
+    plan = [(2, 20, [], [], None), (21, 50, [], [], None)]
+    got, left = detect._redact_ibans(plan, out, kept, kept_at)
+    assert "".join(got) == "a [IBAN] z" and left == kept
+
+
+@pytest.mark.parametrize("text, want, counted", [
+    # a held span crossing it: the password keeps its value's first token, the rest of the IBAN is [IBAN]
+    (f"password: {_iban_groups(IBAN_GB)}", "[SECRET] [IBAN] [NUMBER]", {"password": 1, "iban": 1, "long-number": 1}),
+    (f"password: {IBAN_GB}", "[SECRET]", {"password": 1, "iban": 1}),  # hidden whole by it: counted on it
+    # a PIN label just before it: the PIN's span ends before the IBAN, which is hidden whole
+    (f"PIN 1234 {_iban_groups(IBAN_GB)}", "[SECRET] [IBAN]", {"pin": 1, "iban": 1}),
+    # an SSN shape that runs out past its end (a span carrying a count): it keeps its span and its count
+    (f"{_iban_groups(IBAN_GB, '-')}-1234", "[IBAN]-[NUMBER][SSN]", {"iban": 1, "long-number": 1, "ssn": 1}),
+    # a held span and a counted SSN piece in it, both crossing it
+    (f"password: {_iban_groups(IBAN_GB, '-')}-1234", "[SECRET]", {"password": 1, "ssn": 1, "iban": 1}),
+])
+def test_iban_crossing_spans_keep_theirs(text, want, counted):
+    red = _split_hidden_and_agree(text, counted)
+    assert red == want, red
+    assert "GB82" not in red and "WEST" not in red
