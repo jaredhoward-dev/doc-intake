@@ -33,13 +33,21 @@ _OTP = re.compile(r"otpauth(?:-migration)?://\S+|(?i:\b(?:backup|recovery)\s+cod
 _PASSWORD = re.compile(r"(?i:\b(?:password|passwd|passcode|pass\s?phrase|pwd)\b)\s*[:=]\s*"
                        r"(?=[^\s_]*[A-Za-z0-9])[^\s_]\S{3,}")
 _PIN = re.compile(r"\b(?:PIN|Pin|pin)(?:\s*(?:code|number|#))?\s*(?:is\s+)?[:=#]?\s*\d{4,8}\b")
-# A card security code (CVV, CVC, CID, ...): 3 or 4 digits a few non-word characters after its label, no digit glued
-# to them and not the start of a decimal, a date or a dashed number. "verification code" counts only with a card
-# word near it (_card_codes), so a sign-in code stays the 2FA detectors' business. Added after redact's passes.
-_CARD_CODE = re.compile(r"(?i:\b(?:(cvv2?|cvc2?|cid|csc|cav2|(?:card\s+)?security\s+code"
-                        r"|card\s+verification\s+(?:value|code|number))|(verification\s+code))\b)"
-                        r"[^\w]{0,4}(?:(?i:is|no|number)[^\w]{1,3})?(\d{3,4})(?!\d)(?![.,/-]\d)")
-_CARD_WORD = re.compile(r"(?i:\b(?:card|visa|mastercard|amex|american\s+express|discover|debit|credit)\b)")
+# A card security code (CVV, CVC, CID, ...): 3 or 4 digits after its label, past a few non-word characters, up to two
+# filler words (code, value, number, no., is) and a short bracketed note, no digit glued to them and not the start of
+# a decimal, a date or a dashed number. Group 1 is a card-only label, held always; group 2 (CID, CSC, a bare
+# security or verification code) needs a card cue near it (_card_codes). Added after redact's passes.
+_CODE_GAP = r"(?:\W{0,4}(?i:code|value|number|no|is)\b){0,2}\W{0,4}(\([^()\n]{0,30}\)\W{0,4})?"
+_CARD_CODE = re.compile(r"(?i:\b(?:(cvv2?|cvc2?|cav2|card\s+security\s+code"
+                        r"|card\s+verification\s+(?:value|code|number))"
+                        r"|(cid|csc|security\s+code|verification\s+code))\b)" + _CODE_GAP
+                        + r"(\d{3,4})(?!\d)(?![.,/-]\d)")
+# A card cue: a card word, a card network, an expiry label (not "expires in", a sign-in code's lifetime) or PAN.
+_CARD_CUE = re.compile(r"(?i:\b(?:card(?:holder)?|visa|mastercard|amex|american\s+express|discover\s+card"
+                       r"|exp(?:iry)?|expires(?!\s+in\b)|valid\s+thru)\b)|\bDiscover\s+(?:card|network)\b|\bPAN\b")
+# A card-only label in a table header (CID and CSC with a card cue near): its code is the 3 or 4 digit token below it.
+_CODE_HEAD = re.compile(r"(?i:\b(?:(cvv2?|cvc2?|cav2)|(cid|csc))\b)")
+_CODE_CELL = re.compile(r"(?<!\S)\d{3,4}(?!\S)")
 _SECRET = re.compile(r"(?i:\b(?:secret(?:\s+key)?|client\s+secret|api[\s_-]?key|access[\s_-]?key"
                      r"|auth(?:entication)?\s+token|token|recovery\s+key|seed\s+phrase)\b)\s*[:=]\s*\S{8,}")
 
@@ -1541,13 +1549,77 @@ def _email_rest(text, shows, emailed):
 
 
 def _card_codes(text):
-    """[(start, end)]: each labelled card security code (_CARD_CODE), its 3 or 4 digits; after "verification code"
-    only with a card word (_CARD_WORD) within 60 characters either side."""
-    out = []
+    """[(start, end)], sorted and disjoint: each card security code's 3 or 4 digits. A label in _CARD_CODE's group 1
+    holds always; one in group 2 only with a card cue (_CARD_CUE, or a card number) within 60 characters, on the
+    same line and in the same sentence for "verification code"; a bracketed note naming digits or the back of the
+    card is a cue. Then the table layout: a header label (_CODE_HEAD) with no code after it and a lone 3 or 4 digit
+    token on the next non-empty line whose columns overlap the label's, give or take 3. Near-linear: one pass per
+    pattern, bisection."""
+    found = []
+    cues = None
+
+    def cued(s, e, sentence):
+        nonlocal cues
+        if cues is None:
+            cues = sorted([m.start() for m in _CARD_CUE.finditer(text)]
+                          + [c[0] for c in _card_spans(text) if c[2] == "card"]
+                          + [c[0] for c in _odd_cards(text) if c[2] == "card"])
+        lo, hi = max(0, s - 60), min(len(text), e + 60)
+        if sentence:  # the same line, and no sentence end between the cue and the label or code
+            lo = max(lo, text.rfind("\n", 0, s) + 1)
+            nl = text.find("\n", e, hi)
+            hi = hi if nl == -1 else nl
+            stop = [m.end() for m in re.finditer(r"[.!?](?=\s)", text[lo:s])]
+            lo = lo + stop[-1] if stop else lo
+            m = re.search(r"[.!?](?=\s)", text[e:hi])
+            hi = e + m.start() if m else hi
+        i = bisect.bisect_left(cues, lo)
+        return i < len(cues) and cues[i] < hi
+
+    inline = []  # the labels with a code after them: no column headers
     for m in _CARD_CODE.finditer(text):
-        if m.group(2) and not _CARD_WORD.search(text, max(0, m.start() - 60), min(len(text), m.end() + 60)):
+        note = m.group(3)
+        if m.group(2) and not (note and re.search(r"(?i:digit|back)", note)) and \
+                not cued(m.start(), m.end(), m.group(2).lower().startswith("verification")):
             continue
-        out.append((m.start(3), m.end(3)))
+        found.append((m.start(4), m.end(4)))
+        inline.append(m.start())
+    # the table layout: one look at the next non-empty line per header line, its cells found once
+    below = {}
+    for m in _CODE_HEAD.finditer(text):
+        i = bisect.bisect_left(inline, m.start())
+        if (i < len(inline) and inline[i] == m.start()) or (m.group(2) and not cued(m.start(), m.end(), False)):
+            continue
+        ls = text.rfind("\n", 0, m.start()) + 1
+        if ls not in below:
+            k, nxt = text.find("\n", m.end()), None
+            while k != -1:
+                e2 = text.find("\n", k + 1)
+                e2 = len(text) if e2 == -1 else e2
+                if text[k + 1:e2].strip():
+                    nxt = k + 1
+                    break
+                k = -1 if e2 == len(text) else e2
+            cells = []
+            if nxt is not None:
+                end = text.find("\n", nxt)
+                end = len(text) if end == -1 else end
+                cells = [(c.start(), c.end()) for c in _CODE_CELL.finditer(text, nxt, end)]
+            below[ls] = (nxt, cells)
+        nxt, cells = below[ls]
+        if nxt is None:
+            continue
+        a, z = nxt + m.start() - ls - 3, nxt + m.end() - ls + 3  # the label's columns, on the line below
+        i = bisect.bisect_right(cells, (a, len(text)))  # cells are disjoint: the first one that may end past a
+        i = max(0, i - 1)
+        while i < len(cells) and cells[i][0] < z:
+            if a < cells[i][1]:
+                found.append(cells[i])
+            i += 1
+    out = []
+    for s, e in sorted(set(found)):
+        if not out or s >= out[-1][1]:
+            out.append((s, e))
     return out
 
 

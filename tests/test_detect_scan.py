@@ -1690,10 +1690,28 @@ def test_two_labelled_values_survive_the_re_scan(text, want):
     ("CVV: 123", "CVV: [SECRET]", {"card-code": 1}),
     ("cvv 123", "cvv [SECRET]", {"card-code": 1}),
     ("CVC2: 456", "CVC2: [SECRET]", {"card-code": 1}),
-    ("CID 1234", "CID [SECRET]", {"card-code": 1}),
-    ("Security code 1234", "Security code [SECRET]", {"card-code": 1}),
+    ("Card CID 1234", "Card CID [SECRET]", {"card-code": 1}),  # CID, CSC and a bare security code need a card cue
+    ("Amex security code 1234", "Amex security code [SECRET]", {"card-code": 1}),
     ("Card security code: 123", "Card security code: [SECRET]", {"card-code": 1}),
-    ("CSC 123", "CSC [SECRET]", {"card-code": 1}),
+    ("Exp 12/30 CSC 123", "Exp 12/30 CSC [SECRET]", {"card-code": 1}),
+    (f"{CARD} CSC 123", "[CARD-last4:1111] CSC [SECRET]", {"card": 1, "card-code": 1}),  # a card number is a cue
+    ("Discover card CID 1234", "Discover card CID [SECRET]", {"card-code": 1}),
+    ("PAN on file, CSC 123", "PAN on file, CSC [SECRET]", {"card-code": 1}),
+    ("Security code (3 digits on back): 123", "Security code (3 digits on back): [SECRET]", {"card-code": 1}),
+    # up to two filler words between the label and the code
+    ("CVV code: 123", "CVV code: [SECRET]", {"card-code": 1}),
+    ("CVV Code 123", "CVV Code [SECRET]", {"card-code": 1}),
+    ("cvv value 123", "cvv value [SECRET]", {"card-code": 1}),
+    ("CVV number is 123", "CVV number is [SECRET]", {"card-code": 1}),
+    ("CVV #: 123", "CVV #: [SECRET]", {"card-code": 1}),
+    ("CVV(123)", "CVV([SECRET])", {"card-code": 1}),
+    ("CVV/CVC: 123", "CVV/CVC: [SECRET]", {"card-code": 1}),
+    # a table: the 3 or 4 digit cell under a card-only label, its columns overlapping the label's give or take 3
+    ("Name   CVV   Exp\nJ Doe  123   12/30", "Name   CVV   Exp\nJ Doe  [SECRET]   12/30", {"card-code": 1}),
+    ("Name   CID   Exp\nJ Doe  1234  12/30", "Name   CID   Exp\nJ Doe  [SECRET]  12/30", {"card-code": 1}),
+    ("Visa    CVV\n\n  x    123", "Visa    CVV\n\n  x    [SECRET]", {"card-code": 1}),
+    ("verification code 1234 for your credit card", "verification code [SECRET] for your credit card",
+     {"card-code": 1}),
     ("CAV2 123", "CAV2 [SECRET]", {"card-code": 1}),
     ("CVV2/CVC2 123", "CVV2/CVC2 [SECRET]", {"card-code": 1}),
     ("Card verification value: 1234", "Card verification value: [SECRET]", {"card-code": 1}),
@@ -1722,6 +1740,17 @@ def test_labelled_card_security_code_is_hidden_and_held(text, want, counted):
     "CVV123",  # glued to the label
     "CVV 123.45", "CVV 12/30", "CSC 123-4567", "CVV 1,234",  # a decimal, a date, a dashed number, a thousands figure
     "Security 1234", "Verification 123",
+    # CID, CSC and a bare security or verification code with no card cue near
+    "Caller CID 5551", "CID 1234 caller", "Invoice CSC 2030 total", "CSC 123 Corp invoice", "Gate security code 1234",
+    "Alarm security code: 4821", "Gate security code (front door): 1234", "debit 123 CSC 123", "pan CSC 123",
+    "Caller  CID\nJ Doe   1234",
+    # a verification code needs the cue in its own sentence, and "expires in" is a sign-in code's lifetime
+    "Discover new ways. Your verification code 1234",
+    "Verification code: 123 expires in 10 min. Credit your account",
+    "Your verification code is 1234. Do not share. Add card to wallet",
+    "Your card. Verification code 123",
+    "CVV: 1 2 3",  # digits split by spaces: a documented gap
+    "Name   CVV\nJ Doe  x          123",  # a cell outside the label's columns
 ])
 def test_card_security_code_false_positives_stay(text):
     red, c = detect.redact(text)

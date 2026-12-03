@@ -133,9 +133,12 @@ SSN_LEFT = SAFE + ["", "", "-", "--", "ORD-", "Smith--", "1", "12345", "Item 123
                    "2030-12-31-", "Ref ", "x", "SSN: ", "Acct 12345", "DL 12345"]
 SSN_RIGHT = SAFE + ["", "", "-", "-Smith", "12", "1111111111", "-12", "/1234", "-30722", "--12", " -12"]
 CARD_LEFT = SAFE + ["", "Card ", "x", "#", "12", "-"]
-# A card security code's label and what sits between it and the card (detect._CARD_CODE)
-CODE_LABELS = [" CVV: ", " cvv ", " CVC2: ", " CID ", " Security code ", " CSC ", " CVV2/CVC2 ", " exp 12/30 cvv ",
-               "\nCard security code: ", ", CAV2 ", " card verification code #"]
+# A card security code's label and what sits between it and the card (detect._CARD_CODE). CID, CSC and a bare
+# security code carry their own card cue: the card before them may be fused into a long number, no cue then.
+CODE_LABELS = [" CVV: ", " cvv ", " CVC2: ", " Card CID ", " Visa security code ", " exp 12/30 CSC ", " CVV2/CVC2 ",
+               " exp 12/30 cvv ", "\nCard security code: ", ", CAV2 ", " card verification code #", " CVV code: ",
+               " CVV Code ",
+               " cvv value ", " CVV number is ", " CVV no. ", " Security code (3 digits on back): "]
 ROUTING_LEFT = SAFE + ["", "ABA ", "RTN: ", "x", "12", "-", "ABA-", "--", "12-"]
 ROUTING_RIGHT = SAFE + ["", "x", "12", "-", "-22", "--", "- "]
 # A split SSN (one space, dot or slash, or a spaced dash, in both gaps) is hidden only when no digit group touches it,
