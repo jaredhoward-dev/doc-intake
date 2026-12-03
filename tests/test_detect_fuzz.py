@@ -3,8 +3,9 @@
 Each case is receipt-like filler (words, amounts, dates, dashes, digit runs, punctuation, newlines) with fake values
 planted in it: valid SSN and ITIN shapes (alone, fused onto digits, dash-touched, chained, or split by a space, dot,
 slash or spaced dash), Luhn-valid card numbers with issuer prefixes (plain or grouped, some with a labelled security
-code after them), routing numbers that pass the ABA checksum (a dash may touch them), e-mail addresses and phone
-numbers, each in a context the detectors promise to hide it in (docs/engine.md, Limits). For every case:
+code after them), routing numbers that pass the ABA checksum (a dash may touch them, some with an IBAN that passes
+mod-97 after them, compact or grouped, hidden as one [IBAN]), e-mail addresses and phone numbers, each in a
+context the detectors promise to hide it in (docs/engine.md, Limits). For every case:
 
 1. no letter or digit of a planted value is left showing by redact, and its text never appears in the output;
 2. find_spans covers every letter and digit redact hides, its spans sorted and non-overlapping;
@@ -199,6 +200,31 @@ def _odd_misread(rng, prefixed):
             return text
 
 
+# IBAN layouts by country (a letter, n a digit, c either), for IBANs built with valid mod-97 check digits
+IBAN_LAYOUTS = [("GB", "aaaa" + "n" * 14), ("DE", "n" * 18), ("FR", "n" * 10 + "c" * 11 + "nn"),
+                ("NL", "aaaa" + "n" * 10), ("BE", "n" * 12), ("ES", "n" * 20), ("IT", "a" + "n" * 10 + "c" * 12),
+                ("NO", "n" * 11), ("CH", "n" * 5 + "c" * 12), ("PL", "n" * 24)]
+IBAN_SEPS = ["", "", " ", "-", "\u00a0"]
+
+
+def _iban(rng):
+    """(text, start, length): an IBAN that passes mod-97, compact or grouped by 4, upper case, or lower case after
+    an IBAN label."""
+    country, layout = rng.choice(IBAN_LAYOUTS)
+    pick = {"a": "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "n": "0123456789", "c": "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"}
+    bban = "".join(rng.choice(pick[c]) for c in layout)
+    check = 98 - int("".join(str(int(c, 36)) for c in bban + country + "00")) % 97
+    value = country + "%02d" % check + bban
+    assert detect.iban_ok(value), value
+    sep = rng.choice(IBAN_SEPS)
+    if sep:
+        value = sep.join(value[i:i + 4] for i in range(0, len(value), 4))
+    head = rng.choice(["", "IBAN ", "IBAN: "])
+    if head and rng.random() < 0.3:
+        value = value.lower()
+    return head + value, len(head), len(value)
+
+
 def _plant(rng):
     """(text, [(offset, length, kind)]): one planted value or chain in its context; offsets are within text. A
     control run (kind "control") is no value: it must get no span the round-5 detector didn't make."""
@@ -268,7 +294,16 @@ def _plant(rng):
     if r < 0.80:
         value = _routing(rng)
         left, right = rng.choice(ROUTING_LEFT), rng.choice(ROUTING_RIGHT)
-        return left + value + right, [(len(left), len(value), "routing")]
+        plants = [(len(left), len(value), "routing")]
+        # some routing numbers get an IBAN after them, drawn from the number's own generator so the case's stream
+        # (and every other case's text) stays as it was
+        irng = random.Random(int(value) * 31 + 7)
+        if irng.random() < 0.4:
+            right += irng.choice(SAFE)
+            iban, at, n = _iban(irng)
+            plants.append((len(left) + len(value) + len(right) + at, n, "iban"))
+            right += iban + irng.choice(SAFE)
+        return left + value + right, plants
     if r < 0.90:
         value = _email(rng)
         left, right = rng.choice(SAFE + ["", "x", "Email: "]), rng.choice(SAFE)
@@ -349,6 +384,8 @@ def _check(index, text, plants):
         assert not showing, "%s: %s %r shows in %r" % (where, kind, text[s:e], red)
         # a 3- or 4-digit code can occur elsewhere in the output (a card tag's last four): its positions are checked
         assert kind == "card-code" or text[s:e] not in red, "%s: %s %r in %r" % (where, kind, text[s:e], red)
+        if kind == "iban":
+            assert "[IBAN]" in red, "%s: IBAN %r not tagged in %r" % (where, text[s:e], red)
         if kind == "long-number":  # a misread card in odd gaps: hidden as a number
             assert "[NUMBER]" in red, "%s: misread %r not a number in %r" % (where, text[s:e], red)
 
@@ -393,7 +430,7 @@ def test_fuzz_detectors():
             raise AssertionError("case %d (seed %d) raised %r: %r" % (index, SEED, exc, text)) from exc
         kinds.update(k for _, _, k in plants)
     # the generator does reach every kind, so the loop isn't vacuous
-    assert kinds >= {"ssn", "itin", "card", "card-code", "routing", "email", "phone"} or CASES < 50, kinds
+    assert kinds >= {"ssn", "itin", "card", "card-code", "routing", "email", "phone", "iban"} or CASES < 50, kinds
 
 
 def test_cases_plant_what_they_say():
@@ -417,6 +454,8 @@ def test_cases_plant_what_they_say():
                 assert detect.aba_ok(v), (index, v)
             elif kind == "email":
                 assert "@" in v, (index, v)
+            elif kind == "iban":
+                assert detect.iban_ok(re.sub(r"[ \u00a0-]", "", v)), (index, v)
             else:
                 assert len(re.sub(r"\D", "", v)) >= 10, (index, v)
 
