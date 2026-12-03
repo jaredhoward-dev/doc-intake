@@ -69,7 +69,9 @@ Known gaps, each with what was seen. Fake data only in any example.
   on the card, and no bill or statement prints one. `CID`, `CSC` and a bare security or verification code hold only
   with a card cue near (a verification code: in its own sentence), since they also name caller IDs, invoice codes,
   gate and alarm codes and sign-in codes. The cost: a gate code or a 4-digit ID after one of those labels still holds
-  its file when a card word, an expiry or a card number sits near, and figures under a `CVV` header with no digit
-  on it are taken as codes (`Total    CVV` over ` 100    200` is hidden and held). Still showing: a code split by
-  spaces (`CVV: 1 2 3`), a table cell whose column doesn't line up with its `CVV` header with no card on its row,
-  and a cell under a header with a digit and under 3 cells (docs/engine.md, Limits).
+  its file when a card word, an expiry or a card number sits near; figures under any `CVV` mention, prose or not,
+  are taken as codes (`Total CVV 5 items` over `Amount 123` or ` 100  200`, `Total    CVV` over ` 100    200`), and
+  so is a figure after a card on the next line (`Note CVV not stored` over `Visa <card> auth 4821`): hidden and
+  held. Round 15's table rule is kept whole and joined to the later ones (`_card_codes_r15_table`), so no narrowing
+  hides less than it did. Still showing: a code split by spaces (`CVV: 1 2 3`), and a table cell whose column
+  doesn't line up with its `CVV` header with no card on its row (docs/engine.md, Limits).

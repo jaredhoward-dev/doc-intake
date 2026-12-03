@@ -279,31 +279,32 @@ Read these before trusting it:
   each `|` as a space, so a pipe table's columns stay put. A cell is text with no tab and no two spaces in a row; a
   token is a 3 or 4 digit run with only spaces or a line edge beside it; the label's window is its columns on the
   row, give or take 3. Hidden, counted one code each:
-  - each token in the window when the label's line has no digit outside its labels (the `2` of `CVV2` is none),
-    single-spaced or not (`Name   CVV   Exp` over `J Doe  123   12/30`; `Name CVV Exp` over `J Doe 123 12/30`;
-    `Visa    CVV` over `Visa    123`; `Receipt` then `Visa CVV` over `Auth 1234`; `J Doe  123 456  12/30` hides
-    both);
-  - each token in the window when the label's line has a digit but 3 or more cells with a letter
-    (`Name   CVV   Exp     Page 2`; `| Name | CVV | Exp |` over `| J Doe | 123 | 12/30 |`);
+  - each token in the window on the next non-empty line, whatever the label's line holds: round 15's rule, kept
+    whole and joined to the rest, so no later rule hides less than it did (`Name   CVV   Exp` over `J Doe  123
+    12/30`; `Name CVV Exp Page 2` over `  Bob 456 12/30`; `Visa    CVV` over `Visa    123`; `Receipt` then `Visa
+    CVV` over `Auth 1234`; `J Doe  123 456  12/30` hides both);
+  - with rule lines skipped and each `|` read as a space, each token in the window when the label's line has no
+    digit outside its labels (the `2` of `CVV2` is none) or 3 or more cells with a letter (`| Name | CVV | Exp |`
+    over a rule line and `| J Doe | 123 | 12/30 |`);
   - with a card number the card detectors find on the row, every token on the row outside the card, whatever its
     column (`Card CVV` over a card and `123`), unless the label's line holds a labelled code of its own
     (`CVV2/CVC2 0514`).
 
   A code on the line right after its label is found as any labelled code is, whatever else is on that line (`CVV`
   over `123`; `Name    CVV` over `John    123    456`; `Card ending 1111    CVV` over `123    $45.00`). Staying:
-  `Total CVV 5 items` over ` 100  200` (one cell and a digit), `Item   CVV` over `widget   12   9`, `| CVV cable |
-  123 | 4.99 |` (the label in a row, nothing below). The cost of favouring the code, accepted: figures under a `CVV`
-  header with no digit are taken as codes and hold the file (`Total    CVV` over ` 100    200`, both hidden; `Name
-  CVV Exp` over `J Doe 123 456 789`), and a quantity in the next column can be taken when the columns sit that
-  close.
+  `Item   CVV` over `widget   12   9`, `| CVV cable | 123 | 4.99 |` (the label in a row, nothing below), `Please
+  verify CVV` over `Card 123 5 items` (off the label's columns). The cost of favouring the code, accepted: figures
+  under a `CVV` mention are taken as codes and hold the file, prose or not (`Total CVV 5 items` over `Amount 123` or
+  ` 100  200`; `Total    CVV` over ` 100    200`, both hidden; `Name CVV Exp` over `J Doe 123 456 789`), so is a
+  figure after a card on the line below one (`Note CVV not stored` over `Visa` and a card, `auth 4821`), and a
+  quantity in the next column can be taken when the columns sit that close.
   It is held like a PIN because a card number with its code is enough to spend on the card, and a bill or
   statement never prints the code; the cost, accepted, is that a 4-digit ID after `CID` or a gate code after
   `security code` holds its file when a card cue sits near. Found after redact's passes, the codes are hidden by
   `find_spans` and `redact` alike and counted once; a code another span already hid (the start of an e-mail
   address) adds nothing. Not found: a code glued to its label (`CVV123`), split by spaces (`CVV: 1 2 3`), more than
   a few characters or two filler words after it, under a header column it doesn't line up with (a row whose name
-  is wider than its header, with no card found on it), under a header with a digit and under 3 cells, or with no
-  label.
+  is wider than its header, with no card found on it), or with no label.
 - **`fields --labels` prints label words and header names from an allowlist only.** It names the words before
   a detector hit only when they are common label words (`?` otherwise), and the mail header a hit sits in only
   when it is a standard one (`From`, `Received`, ...); any other `Word:` line shows as `other`.
