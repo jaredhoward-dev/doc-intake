@@ -2,9 +2,9 @@
 
 Each case is receipt-like filler (words, amounts, dates, dashes, digit runs, punctuation, newlines) with fake values
 planted in it: valid SSN and ITIN shapes (alone, fused onto digits, dash-touched, chained, or split by a space, dot,
-slash or spaced dash), Luhn-valid card numbers with issuer prefixes (plain or grouped), routing numbers that pass the
-ABA checksum (a dash may touch them), e-mail addresses and phone numbers,
-each in a context the detectors promise to hide it in (docs/engine.md, Limits). For every case:
+slash or spaced dash), Luhn-valid card numbers with issuer prefixes (plain or grouped, some with a labelled security
+code after them), routing numbers that pass the ABA checksum (a dash may touch them), e-mail addresses and phone
+numbers, each in a context the detectors promise to hide it in (docs/engine.md, Limits). For every case:
 
 1. no letter or digit of a planted value is left showing by redact, and its text never appears in the output;
 2. find_spans covers every letter and digit redact hides, its spans sorted and non-overlapping;
@@ -133,6 +133,9 @@ SSN_LEFT = SAFE + ["", "", "-", "--", "ORD-", "Smith--", "1", "12345", "Item 123
                    "2030-12-31-", "Ref ", "x", "SSN: ", "Acct 12345", "DL 12345"]
 SSN_RIGHT = SAFE + ["", "", "-", "-Smith", "12", "1111111111", "-12", "/1234", "-30722", "--12", " -12"]
 CARD_LEFT = SAFE + ["", "Card ", "x", "#", "12", "-"]
+# A card security code's label and what sits between it and the card (detect._CARD_CODE)
+CODE_LABELS = [" CVV: ", " cvv ", " CVC2: ", " CID ", " Security code ", " CSC ", " CVV2/CVC2 ", " exp 12/30 cvv ",
+               "\nCard security code: ", ", CAV2 ", " card verification code #"]
 ROUTING_LEFT = SAFE + ["", "ABA ", "RTN: ", "x", "12", "-", "ABA-", "--", "12-"]
 ROUTING_RIGHT = SAFE + ["", "x", "12", "-", "-22", "--", "- "]
 # A split SSN (one space, dot or slash, or a spaced dash, in both gaps) is hidden only when no digit group touches it,
@@ -249,7 +252,16 @@ def _plant(rng):
         else:
             value = d
             left, right = rng.choice(CARD_LEFT), rng.choice(SAFE + ["", "x", "12", "-"])
-        return left + value + right, [(len(left), len(value), "card")]
+        plants = [(len(left), len(value), "card")]
+        # half the cards get a labelled security code after them, drawn from the card's own generator so the
+        # case's stream (and every other case's text) stays as it was
+        crng = random.Random(int(d))
+        if crng.random() < 0.5:
+            code = _digits(crng, crng.choice((3, 4)))
+            right += crng.choice(CODE_LABELS)
+            plants.append((len(left) + len(value) + len(right), len(code), "card-code"))
+            right += code + crng.choice(SAFE)
+        return left + value + right, plants
     if r < 0.80:
         value = _routing(rng)
         left, right = rng.choice(ROUTING_LEFT), rng.choice(ROUTING_RIGHT)
@@ -332,7 +344,8 @@ def _check(index, text, plants):
             continue
         showing = [k for k in range(s, e) if text[k].isalnum() and k in kept]
         assert not showing, "%s: %s %r shows in %r" % (where, kind, text[s:e], red)
-        assert text[s:e] not in red, "%s: %s %r in %r" % (where, kind, text[s:e], red)
+        # a 3- or 4-digit code can occur elsewhere in the output (a card tag's last four): its positions are checked
+        assert kind == "card-code" or text[s:e] not in red, "%s: %s %r in %r" % (where, kind, text[s:e], red)
         if kind == "long-number":  # a misread card in odd gaps: hidden as a number
             assert "[NUMBER]" in red, "%s: misread %r not a number in %r" % (where, text[s:e], red)
 
@@ -377,7 +390,7 @@ def test_fuzz_detectors():
             raise AssertionError("case %d (seed %d) raised %r: %r" % (index, SEED, exc, text)) from exc
         kinds.update(k for _, _, k in plants)
     # the generator does reach every kind, so the loop isn't vacuous
-    assert kinds >= {"ssn", "itin", "card", "routing", "email", "phone"} or CASES < 50, kinds
+    assert kinds >= {"ssn", "itin", "card", "card-code", "routing", "email", "phone"} or CASES < 50, kinds
 
 
 def test_cases_plant_what_they_say():
@@ -395,6 +408,8 @@ def test_cases_plant_what_they_say():
                 assert detect.ssn_kind(*re.findall(r"\d+", v)) == kind, (index, v)
             elif kind == "card":
                 assert detect.is_card(re.sub(r"\D", "", v)), (index, v)
+            elif kind == "card-code":
+                assert re.fullmatch(r"\d{3,4}", v), (index, v)
             elif kind == "routing":
                 assert detect.aba_ok(v), (index, v)
             elif kind == "email":
