@@ -30,6 +30,20 @@ Known gaps, each with what was seen. Fake data only in any example.
   it (pinned in `tests/test_wrong.py`), and if it newly reaches a value only the model counted, the total counts
   it twice. Fixing it needs each document's merged keys kept with the task, which the task file never holds;
   `fields --replaces --llm` recounts from scratch.
+- **Card-shaped columns of other numbers are hidden as cards (decided: accepted).** Four groups of four digits
+  that pass an issuer prefix and Luhn read as a card whatever separates them, so a double-spaced column such as
+  `Qty  4201  2033  5179  2931` comes out as `Qty  [CARD-last4:2931]`. The round-5 scan already hides the same
+  groups with single spaces, a missed card can't be undone, and a dropped field shows in the dropped count.
+  Pinned in `test_double_space_column_of_card_shaped_groups_is_hidden`.
+- **`find_spans` and `redact` counts drift for licenses, accounts and the numbers beside them (found by
+  `tests/test_detect_fuzz.py`).** In about 1 in 100 generated cases `redact` counts a label-reached license or
+  account value once more than `find_spans` does, and the long-number pieces around it one fewer (not yet
+  diagnosed; its re-scans finding the value again is the likely cause). Only the counts differ. The fuzz test checks
+  every other kind for exact agreement and lists these in `COUNT_DRIFT`; a fix drops them from that set. Past
+  5000 cases a rarer drift shows in other kinds too: a 50000-case run has 6 cases (10055, 18160, 24989, 25638,
+  29610, 44354: SSN shapes fused onto digit runs or dash-chained) where `redact` counts one more SSN, ITIN or
+  card than `find_spans`, and one (5831) where a planted e-mail address after a license label's chain of shapes
+  shows. All seven come out the same with the detector from before the odd-separator card rule.
 - **A routing number a dash touches shows (found by `tests/test_detect_fuzz.py`).** A 9-digit number that passes
   the ABA checksum is hidden only with no digit or dash on either side, so `ABA-111111118` and `Routing 111111118-`
   come out unchanged (`redact` hides nothing). The fuzz loop keeps dashes away from its routing plants, and
