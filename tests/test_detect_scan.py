@@ -15,7 +15,7 @@ from collections import Counter
 import pytest
 
 import host
-from doc_intake import detect, fingerprints, places, reader, tasks
+from doc_intake import detect, fields, fingerprints, places, reader, tasks
 from doc_intake.config import CFG
 from doc_intake.places import DocError
 from helpers import ACCOUNT, CARD, CARD_SPACED, EIN, FAKES, IBAN, MBI, ROUTING, SSN, drop, inbox, mode, run
@@ -111,6 +111,9 @@ def test_dotted_card_needs_luhn_and_card_groups():
     "Ref 3600.000000.0001",  # 4.6.4, a 14-digit Diners prefix
     "Ref 3600.0000.0000.01.",  # 4.4.4.2, a sentence's full stop after it
     "(4111.1111.1111.2)",
+    # an issuer prefix at another length, as the spaced and dashed forms hide 4111 1111 1111 12
+    "4111.1111.1111.12", "5111.1111.1111.1", "3411.1111.1111.12", "Ref 4111.1111.1111.11",
+    "No.4111.1111.1111.1", "Ref No.4111.1111.1111.12 x",  # a dot after a word of letters
 ])
 def test_dotted_luhn_failing_13_or_14_digits_with_a_prefix_are_a_number(text):
     red, c = detect.redact(text)
@@ -120,7 +123,8 @@ def test_dotted_luhn_failing_13_or_14_digits_with_a_prefix_are_a_number(text):
 
 @pytest.mark.parametrize("text", [
     "4111.1111.1111",  # 12 digits: no card is that short, and spaced 4111 1111 1111 stays too
-    "Ref 4111.1111.1111.11",  # 14 digits starting 4: no Visa length
+    "a.b.4111.1111.1111.1", "x1.4111.1111.1111.1", "www.example.4111.1111.1111.1",  # a dotted name before it
+    "1.2.3.4",
     "v4111.1111.1111.2", "1.4111.1111.1111.2", "4111.1111.1111.2.5", "4111.1111.1111.2-3",
     "build 2024.1234.5678.9", "192.168.10.200", "12.345.678", "v2.10.3", "1.234.567,89",
     "Ref 4111.1111 1111.2",  # mixed separators
@@ -755,6 +759,7 @@ def test_redaction_leaves_no_fake_value():
     ("Card ending 1111\nCVV: 123\n", "CVV: 123"),  # a card security code alone holds the file, as a PIN does
     ("Card ending 1111\nCVV482\n", "CVV482"),  # glued to its label
     ("Card ending 1111\nCVC: 4 8 2 1\n", "4 8 2 1"),  # split by single spaces
+    ("Address: 12 Main St CVV: 123\n", "123"),  # hidden inside an address label's value: still held
 ])
 def test_scan_holds_credentials(rec, capsys, body, value):
     drop(rec, "logins.txt", body)
@@ -1833,6 +1838,20 @@ def test_two_labelled_values_survive_the_re_scan(text, want):
     ("CVV2 1 2 3", "CVV2 [SECRET]", {"card-code": 1}),
     ("Card security code: 1 2 3", "Card security code: [SECRET]", {"card-code": 1}),
     ("Visa CSC 1 2 3", "Visa CSC [SECRET]", {"card-code": 1}),
+    # split any way, 3 or 4 digits in all: none of it shows
+    ("CVV: 123 4", "CVV: [SECRET]", {"card-code": 1}),
+    ("CVV: 1-2-3", "CVV: [SECRET]", {"card-code": 1}),
+    ("CVV: 1  2  3", "CVV: [SECRET]", {"card-code": 1}),
+    ("CVV: 1  2 3", "CVV: [SECRET]", {"card-code": 1}),
+    ("CVV 1\u00a02\u00a03", "CVV [SECRET]", {"card-code": 1}),
+    ("CVV 1\t2\t3", "CVV [SECRET]", {"card-code": 1}),
+    ("CVV 12 3", "CVV [SECRET]", {"card-code": 1}),
+    ("CVV 1 23", "CVV [SECRET]", {"card-code": 1}),
+    ("CVV 12 34", "CVV [SECRET]", {"card-code": 1}),
+    ("CVV1 2 3", "CVV[SECRET]", {"card-code": 1}),
+    ("CVV2 12 3", "CVV2 [SECRET]", {"card-code": 1}),
+    ("Card CID 12 34", "Card CID [SECRET]", {"card-code": 1}),
+    ("CVV 123 4 items", "CVV [SECRET] items", {"card-code": 1}),
     (f"Card {CARD} CVV 4 8 2", "Card [CARD-last4:1111] CVV [SECRET]", {"card": 1, "card-code": 1}),
 ])
 def test_labelled_card_security_code_is_hidden_and_held(text, want, counted):
@@ -1853,7 +1872,8 @@ def test_labelled_card_security_code_is_hidden_and_held(text, want, counted):
     "CVV1234567", "CVV123456", "CVV31234", "CVV123A", "CVV123_4", "CVV123.45", "CVV123/30", "CAV212345", "CID1234",
     "Invoice CSC2030 total", "CVVX123",
     # split by spaces: too few or too many digits, a gap of two spaces, a decimal or date, no card cue
-    "CVV 1 2", "CVV 1 2 3 4 5", "CVV: 1  2 3", "CVV 1 2 3.5", "CVV 1 2 3/30", "CSC 1 2 3", "Gate security code 1 2 3 4",
+    "CVV 1 2", "CVV 1 2 3 4 5", "CVV 12 34 5", "CVV 12 3a", "CVV 12 3.50", "CVV 12-30", "CVV 12-3", "CVV 1 2 3.5",
+    "CVV 1 2 3/30", "CSC 1 2 3", "CSC 12 3", "Gate security code 1 2 3 4",
     "Your verification code 1 2 3 4",
     "CVV 123.45", "CVV 12/30", "CSC 123-4567", "CVV 1,234",  # a decimal, a date, a dashed number, a thousands figure
     "Security 1234", "Verification 123",
@@ -2167,6 +2187,10 @@ _NO_SYN = "NO9386011117947"  # synthetic, passes mod-97
     ("GB82 WEST-1234 5698.7654 32, BIC WESTGB2L", "[IBAN], BIC WESTGB2L"),
     ("(GB82  WEST  1234  5698  7654  32)", "([IBAN])"),
     ("GB82 WEST-1234 5698.7654 32\nGB82WEST1234\n5698765432", "[IBAN]\n[IBAN]"),
+    # an amount or digit group after it on its line: it ends at its country's length
+    ("Bank GB82 WEST-1234 5698.7654 32 250.00", "Bank [IBAN] 250.00"),
+    ("GB82 WEST-1234 5698.7654 32  250.00", "[IBAN]  250.00"),
+    ("GB82 WEST-1234 5698.7654 32 1234", "[IBAN] 1234"),
 ])
 def test_iban_mixed_gaps_or_one_break_with_no_label(text, want):
     red = _split_hidden_and_agree(text, {"iban": want.count("[IBAN]")})
@@ -2185,7 +2209,6 @@ def test_iban_mixed_beside_a_strict_one_and_other_values():
 @pytest.mark.parametrize("text", [
     "DE 12 items", "DE12 items in stock", "GB82 WEST", "Row DE12  3456  7890  1234",  # a word, too short
     "GB82 WEST-1234 5698.7654 33",  # mod-97 fails
-    "GB82 WEST-1234 5698.7654 32 1234",  # a digit after it on its line: a column of a table row, not its end
     "GB82 WEST-1234 5698.7654 32x", "xGB82 WEST-1234 5698.7654 32", "5GB82 WEST-1234 5698.7654 32",  # glued
     "gb82 west-1234 5698.7654 32", "Gb82  West  1234  5698  7654  32",  # lower case with no label
     "GB82 WEST-12345698.7654 32",  # a group of 8: groups make no sense
@@ -2298,3 +2321,29 @@ def test_a_letter_glued_before_a_spaced_iban_hides_its_digits_as_a_compact_one()
     for text in ("xGB82 WEST 1234 5698 7654 32", "xGB82WEST12345698765432"):
         red, c = detect.redact(text)
         assert c == {"long-number": 1} and "1234" not in red and "5698" not in red, red
+
+
+@pytest.mark.parametrize("text, counted", [
+    # a value found after redact's passes that another span hid whole keeps its count, riding on that span
+    ("Address: 12 Main St CVV: 123", {"address": 1, "card-code": 1}),
+    ("Address: 12 Main St 4111.1111.1111.12", {"address": 1, "long-number": 1}),
+    ("Address: 12 Main St 4111/1111/1111/1111", {"address": 1, "card": 1}),
+    ("Address: 3600.000000.0001.GB82 WEST-1234 5698.7654 32 250.00 DL 123456789-end",
+     {"address": 1, "long-number": 1, "iban": 1, "drivers-license": 1}),
+])
+def test_value_hidden_inside_another_span_keeps_its_count(text, counted):
+    red, c = detect.redact(text)
+    assert c == counted and detect.counts(detect.find_spans(text)) == c, (red, c)
+    assert not re.search(r"\d", red), red
+    assert detect.has_credentials(c) == ("card-code" in counted)
+
+
+def test_code_inside_an_address_holds_and_fields_names_both_kinds():
+    spans = detect.find_spans("Address: 12 Main St CVV: 123")
+    carriers = [t for _, _, _, t in spans if isinstance(getattr(t, "extra", None), tuple)]
+    assert len(carriers) == 1 and carriers[0].extra == ("card-code",)
+    key = fields.drop_key(0, (spans[0][0], spans[0][1]), spans)
+    assert key[1] == ("address", "card-code"), key
+    dropped, seen = Counter(), set()
+    fields.count_drop(dropped, seen, *key)
+    assert dropped == Counter({"address": 1, "card-code": 1})

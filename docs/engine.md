@@ -232,13 +232,18 @@ Read these before trusting it:
   it is found only as a whole line of it, or as four four-digit groups one per line (single line breaks) that
   begin or end the list, with the groups before or after them on the same line as their first or last
   (`(3589` / `3060` / `9407` / `3966  4229 9548 3179 5658`); a card one group per line inside the list, or whose
-  column continues on the line above or below, shows. An account tag that runs into such a card shows no digits. A
+  column continues on the line above or below, shows. So does such a column whose lines end in a bare carriage return
+  (`\r` with no `\n`, old Mac text): it is not read as a line break there. An account tag that runs into such a card shows no digits. A
   card-shaped Luhn-valid run of other numbers is hidden as a card (`Qty  4201  2033  5179  2931`, see
   [followups.md](followups.md)). A dotted Luhn-failing run of 13 or 14 digits grouped 4.4.4.1, 4.4.4.2 or 4.6.4,
-  one dot throughout, with an issuer prefix for its length (a 13-digit `4`, a 14-digit Diners `30`-`305`, `36`,
-  `38`, `39`) and no letter, dot-, comma- or dash-joined digit beside it, is hidden as `[NUMBER]`
-  (`4111.1111.1111.2`). Not found: a dotted 12-digit 4.4.4 run (no card is that short; spaced, it stays too) and a
-  dotted run without a prefix (`2024.1234.5678.9`).
+  one dot throughout, starting with a card issuer's prefix at any length (`4`, `51`-`55`, `2221`-`2720`, `34`,
+  `37`, `6011`, `62`, `644`-`649`, `65`, `3528`-`3589`, `300`-`305`, `36`, `38`, `39`), with no letter, digit, dot-,
+  comma- or dash-joined digit beside it, or only a dot after a word of up to 8 letters (`No.4111.1111.1111.1`), is
+  hidden as `[NUMBER]` (`4111.1111.1111.2`, `4111.1111.1111.12`, `5111.1111.1111.1`). Not found: a dotted 12-digit
+  4.4.4 run (no card is that short; spaced, it stays too) and a dotted run without a prefix (`2024.1234.5678.9`),
+  which the spaced and dashed forms hide: dotted digits are dates, versions and build numbers more often than not.
+  A card or number in those separators, or such a dotted run, that another value hides whole (an address label's
+  value reaching over it) keeps its count, riding on that value's span.
   An IBAN (a country code, 2 check digits and 11 to 30 letters and digits) is hidden whole as `[IBAN]`, kind
   `iban`, counted once, when its length is its country's (the IBAN registry's table) and it passes the ISO 13616
   mod-97 check (check digits 02 to 98): compact (`GB82WEST12345698765432`) or in groups of 4 split by one space,
@@ -248,8 +253,9 @@ Read these before trusting it:
   taken in groups of 4 with mixed separators or column gaps between them, each gap up to 16 of those characters
   (`GB82 WEST-1234 5698.7654 32`, `GB82  WEST  1234` with tabs or several spaces, on one line), and one line break
   may fall inside a group (`GB82 WEST 12` over `34 5698 7654 32`); a compact one may be broken once anywhere after
-  its first four (`GB82WEST1234` over `5698765432`). It must end at its country's length with no letter or digit
-  glued to it and no digit after a gap on its line (`... 32 1234` is a table row's columns), and it never takes the
+  its first four (`GB82WEST1234` over `5698765432`). It ends at its country's length with no letter or digit glued
+  to it; an amount or digit group after a gap on its line stays and does not stop it (`GB82 WEST-1234 5698.7654 32
+  250.00` hides the IBAN, the `250.00` shows), the exact length and mod-97 being its guard, and it never takes the
   place of an IBAN the stricter rules found. Right after an `IBAN` label (up to 12 characters before it, on its
   line: `IBAN number: `, `IBAN (EUR): `) any case is taken, and a letter may be glued to either end
   (`IBAN: RefDE12...`, `IBAN DE12...x`), and its groups may be any size with any whitespace between them: column
@@ -269,7 +275,9 @@ Read these before trusting it:
   is hidden as an IBAN, and so is an upper-case row of 4-character columns that starts with a country code and 2
   digits, has that country's exact length and passes mod-97 by chance (about 1 in 97 of those). Not found: a country
   missing from the table; with no label, more than one line break, separators beside the line break, a gap longer
-  than 16, a separator inside its first four or a group, or a digit after it on its line; a blank line inside one;
+  than 16, a separator inside its first four or a group; separators other than those listed (`|`, `,`, `_`:
+  `GB82|WEST|1234|...`); a last group split off (`GB82 WEST 1234 5698 7654 3 2`); a compact head with grouped rest
+  (`GB82WEST1234 5698 7654 32`); a blank line inside one;
   a letter glued to it or lower case with no label (`RefDE12...`, `xGB82 WEST 1234 5698 7654 32`: its digits are
   still a long number, the country code, check digits and bank code show), a digit glued to it, and a failing check
   digit. Names are not detected at all. Other layouts, other countries' formats (national account numbers, other
@@ -284,9 +292,20 @@ Read these before trusting it:
   (`CVV123`, `CVC1234`, a cued `CID1234`), the whole digit run hidden so none of it shows (`CVV2123`, CVV2 and `123`
   or CVV and `2123`, and `CVV21234`; a 5-digit run only after a CVV or CVC and starting with that `2`), with no
   letter, digit or underscore after it (`CVV1234567`, `CVV123A`, `CVV123.45` stay); and 3 or 4 single digits split
-  by one space each (`CVV: 1 2 3`, `CVC 1 2 3 4`; `CVV 1 2 3 4 5` and `CVV: 1  2 3` stay). The cost, accepted: a
-  model or part code of that exact shape (`CVV123`, `CVC1234` alone) is taken as a code and holds its file. `CVV`,
+  by one space each (`CVV: 1 2 3`, `CVC 1 2 3 4`), or split any other way, 3 or 4 digits in all, after its label or
+  glued to it: groups of 1 to 3 digits with 1 to 3 spaces, tabs or no-break spaces between them (`CVV: 123 4`, `CVV
+  12 3`, `CVV 1  2  3`, `CVV1 2 3`) or single digits split by dashes (`CVV: 1-2-3`), with no digit after it past
+  blanks, no letter after it, and not the start of a decimal, a date or a dashed number (`CVV 1 2 3 4 5`, `CVV 12
+  34 5`, `CVV 12 3.50`, `CVV 12-30`, `CVV 12-3` stay; a dash between groups longer than one digit is a dashed
+  number's or a date's). The cost, accepted: a model or part code of that exact shape (`CVV123`, `CVC1234` alone) is
+  taken as a code and holds its file, and so is a pair of short figures after a card-only label (`CVV 12 30`, `CVV
+  123 4 items`). Not found: a code whose label and digits share no gap rule (`Security code123`, glued to a
+  label other than CVV, CVC, CAV2, CID or CSC). `CVV`,
   `CVV2`, `CVC`, `CVC2`, `CAV2`, `card security code` and `card verification value`, `code` or `number` hold always.
+  A code another value hides whole (`Address: 12 Main St CVV: 123`, the address label's value reaching over it) is
+  still counted and holds its file: its count rides on that value's span, as an IBAN's does, and `fields --labels`
+  names both (`address+card-code`); not when its digits are part of a card, a number run or an e-mail address
+  (`cvv 123@example.com` is the address).
   `CID`, `CSC` and a bare `security code` hold only with a card cue within 60 characters: `card`, `cardholder`,
   `Visa`, `Mastercard`, `Amex`, `American Express`, `Discover card`
   (or `Discover` beside `card` or `network`), `exp`, `expiry`, `expires` (not `expires in`), `valid thru`, `PAN`, or

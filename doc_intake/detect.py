@@ -52,6 +52,15 @@ _CODE_LABEL = (r"(?i:\b(?:(cvv2?|cvc2?|cav2|card\s+security\s+code|card\s+verifi
                r"|(cid|csc|security\s+code|verification\s+code))\b)")
 _CARD_CODE_GLUED = re.compile(r"(?i:\b(?:(cvv|cvc|cav2)|(cid|csc)))()(\d{3,5})(?!\w)(?![.,/-]\d)")
 _CARD_CODE_SPACED = re.compile(_CODE_LABEL + _CODE_GAP + r"(\d(?: \d){2,3})(?! ?\d)(?![.,/-]\d)")
+# A code split anywhere (CVV: 123 4, CVV 12 3, CVV 1  2  3, tabs or no-break spaces between, CVV: 1-2-3 with single
+# digits only, a dash being a dashed number's or a date's mark otherwise), after its label as in _CARD_CODE or glued
+# to it (CVV1 2 3): groups of 1 to 3 digits with 1 to 3 blanks between, 3 or 4 digits in all (_card_codes checks the
+# total), with no digit after the last group past blanks, and no letter after it, not the start of a decimal, a date
+# or a dashed number. Groups as in _CARD_CODE.
+_CODE_SPLIT = (r"(\d{1,3}(?:[ \t\u00a0\u2009\u202f]{1,3}\d{1,3}){1,3}|\d(?:-\d){2,3})"
+               r"(?![ \t\u00a0\u2009\u202f]*\d)(?!\w)(?![.,/-]\d)")
+_CARD_CODE_SPLIT = re.compile(_CODE_LABEL + _CODE_GAP + _CODE_SPLIT)
+_CARD_CODE_SPLIT_GLUED = re.compile(r"(?i:\b(?:(cvv|cvc|cav2)|(cid|csc)))()" + _CODE_SPLIT)
 # A card cue: a card word, a card network, an expiry label (not "expires in", a sign-in code's lifetime) or PAN.
 _CARD_CUE = re.compile(r"(?i:\b(?:card(?:holder)?|visa|mastercard|amex|american\s+express|discover\s+card"
                        r"|exp(?:iry)?|expires(?!\s+in\b)|valid\s+thru)\b)|\bDiscover\s+(?:card|network)\b|\bPAN\b")
@@ -371,6 +380,12 @@ def card_prefix_ok(d):
     if d[:2] in ("36", "38", "39") or 300 <= int(d[:3]) <= 305:
         return 14 <= n <= 19
     return False
+
+
+def _issuer_prefix(d):
+    """Whether d starts with a card issuer's prefix (card_prefix_ok's, at any length): 4, 51-55, 2221-2720, 34, 37,
+    6011, 62, 644-649, 65, 3528-3589, 300-305, 36, 38, 39."""
+    return any(card_prefix_ok(d[:4] + "0" * n) for n in range(9, 16))
 
 
 def is_card(digits):
@@ -913,19 +928,28 @@ def _odd_column_card(groups, gaps, i, j):
 # A dotted card-grouped run of 13 or 14 digits (4.4.4.1, 4.4.4.2, 4.6.4), one dot throughout, nothing word-like or
 # a dot-, comma- or dash-joined digit on either side: the round-5 scan hides a Luhn-failing dotted run only from 15
 # digits.
-_DOTTED_SHORT = re.compile(r"(?<![\w.])(?<!\d[-,])(?:\d{4}\.\d{4}\.\d{4}\.\d{1,2}|\d{4}\.\d{6}\.\d{4})"
+_DOTTED_SHORT = re.compile(r"(?:(?<![\w.])|(?<=[A-Za-z]\.))(?<!\d[-,])"
+                           r"(?:\d{4}\.\d{4}\.\d{4}\.\d{1,2}|\d{4}\.\d{6}\.\d{4})"
                            r"(?!\w)(?![.,-]\d)")
 
 
 def _dotted_short(text, taken):
     """[(start, end, "long-number", True)] for each dotted card-grouped run of 13 or 14 digits (_DOTTED_SHORT) that
-    fails Luhn and has an issuer prefix for its length (card_prefix_ok: a 13-digit 4..., a 14-digit Diners 30-305,
-    36, 38, 39), not overlapping taken: a misread card, as the round-5 scan hides 4111.1111.1111.1112. Thousands,
-    versions, IP addresses, dates and decimals have groups shorter than four or other lengths, so they stay."""
+    fails Luhn and starts with a card issuer's prefix at any length (_issuer_prefix, as the spaced form 4111 1111
+    1111 12 is hidden; with no prefix at all a dotted date or build number stays), not overlapping taken: a misread
+    card, as the round-5 scan hides 4111.1111.1111.1112. A dot before it only after a word of up to 8 letters with
+    nothing word-like or a dot before that (No.4111...). Thousands, versions, IP addresses, dates and decimals have
+    groups shorter than four or other lengths, so they stay."""
     out, at = [], None
     for m in _DOTTED_SHORT.finditer(text):
         d = m.group(0).replace(".", "")
-        if not card_prefix_ok(d) or luhn_ok(d):
+        if text[m.start() - 1:m.start()] == ".":  # No.4111...: only a word of letters before the dot, nothing before it
+            k = m.start() - 1
+            while k and text[k - 1].isascii() and text[k - 1].isalpha():
+                k -= 1
+            if m.start() - 1 - k > 8 or (k and (text[k - 1].isalnum() or text[k - 1] in "._")):
+                continue
+        if not _issuer_prefix(d) or luhn_ok(d):
             continue
         if at is None:
             at = _Spans((a, z) for a, z, _ in _union([(s, e, "long-number") for s, e, _, _ in taken]))
@@ -1000,13 +1024,61 @@ def _spans_before_ibans(text):
                                 for a, z, c in rest])
         covered = _Spans((s, e) for s, e, _, _ in spans)
     codes = _code_rest(text, lambda k: not covered.overlapping(k, k + 1))
-    if not codes:
+    if codes:
+        out, first = [], None
+        for a, z, c in codes:
+            first = (a, z) if c else first
+            out.append((a, z, "card-code", _tag("card-code") if c else _Piece(_tag("card-code"), first, False)))
+        spans = sorted(spans + out)
+    return _with_carried(spans, _carried(text, spans))
+
+
+# the kinds of span that keep a value found after redact's passes from being counted again (_carried): its own, and
+# for a card code, a value its digits belong to (a card or number run a table token sits in, an e-mail address's
+# local part: cvv 123@example.com is the address)
+_CARRY_SAME = {"card-code": ("card-code", "card", "long-number", "email"), "card": ("card", "long-number"),
+               "long-number": ("card", "long-number")}
+
+
+def _carried(text, spans):
+    """[(index in spans, kind)]: each value found after redact's passes (a card security code, _card_codes; an
+    odd-separator card or misread number, _odd_cards) whose letters and digits spans hide whole with no span of its
+    own kind on it (_CARRY_SAME) (an address label's value reaching over CVV: 123, a re-scan's span over a dotted misread card):
+    its count rides on the span hiding its first digit, so a held code still holds its file and no count is lost.
+    spans: sorted, non-overlapping."""
+    found = [(s, e, "card-code") for s, e in _card_codes(text)]
+    found += [(s, e, k) for s, e, k, _ in _odd_cards(text)]
+    if not found:
+        return []
+    starts, ends = [s for s, _, _, _ in spans], [e for _, e, _, _ in spans]
+    out = []
+    for vs, ve, kind in sorted(found):
+        inside = range(bisect.bisect_right(ends, vs), bisect.bisect_left(starts, ve))
+        if not inside or any(spans[i][2] in _CARRY_SAME[kind] for i in inside):
+            continue
+        cover = _Spans(spans[i][:2] for i in inside)
+        chars = [k for k in range(vs, ve) if text[k].isalnum()]
+        if chars and all(cover.overlapping(k, k + 1) for k in chars):
+            first = chars[0]
+            out.append((next(i for i in inside if spans[i][0] <= first < spans[i][1]), kind))
+    return out
+
+
+def _with_carried(spans, carried):
+    """spans with each carried kind (_carried: [(index, kind)]) added to its span's tag as a tuple extra, as an IBAN
+    another span hid whole rides on it (_with_ibans): counts() counts it once."""
+    if not carried:
         return spans
-    out, first = [], None
-    for a, z, c in codes:
-        first = (a, z) if c else first
-        out.append((a, z, "card-code", _tag("card-code") if c else _Piece(_tag("card-code"), first, False)))
-    return sorted(spans + out)
+    spans = list(spans)
+    for i, kind in carried:
+        cs, ce, ck, ct = spans[i]
+        if isinstance(ct, _Piece):
+            had = ct.extra if isinstance(ct.extra, tuple) else ((ct.extra,) if ct.extra else ())
+            ct = _Piece(str(ct), ct.whole, ct.counted, had + (kind,))
+        else:
+            ct = _Piece(ct, (cs, ce), True, (kind,))
+        spans[i] = (cs, ce, ck, ct)
+    return spans
 
 
 def _with_odd_cards(text, spans, glued):
@@ -1598,10 +1670,16 @@ def _redact_map(text, max_passes=3):
                 new.append(c)
         out = new
         kept = [o for o in kept if o in kept_at]
+    # a card code or odd-separator value other spans hid whole: counted once, as find_spans carries it (_carried)
+    pre = None
+    if any((cs, ce) not in seen for cs, ce, _, _ in cards) or \
+            sum(c for _, _, c in codes) < len(_card_codes(text)):
+        pre = _spans_before_ibans(text)
+        total.update(k for _, _, _, t in pre if isinstance(getattr(t, "extra", None), tuple) for k in t.extra)
     # last, each IBAN, as find_spans hides it (_iban_plan, on the spans find_spans has before it): one [IBAN] in place
     # of everything between the characters left showing around it, or each stretch of it still showing
     if _IBAN.search(text) and _iban_spans(text):
-        pre = _spans_before_ibans(text)
+        pre = pre if pre is not None else _spans_before_ibans(text)
         plan = _iban_plan(text, pre)
         if plan:
             out, kept = _redact_ibans(plan, out, kept, kept_at)
@@ -1676,8 +1754,8 @@ def _card_codes(text):
     holds always; one in group 2 only with a card cue (_CARD_CUE, or a card number) within 60 characters, on the
     same line and in the same sentence for "verification code"; a bracketed note naming digits or the back of the
     card is a cue; a code on the line after its label counts as after it (CVV over 123). A code glued to its label or
-    split by single spaces (_CARD_CODE_GLUED, _CARD_CODE_SPACED) is found by the same label and cue rules and only
-    added: its label still heads a table column as before.
+    split (_CARD_CODE_GLUED, _CARD_CODE_SPACED, _CARD_CODE_SPLIT, _CARD_CODE_SPLIT_GLUED) is found by the same label
+    and cue rules and only added: its label still heads a table column as before. Overlapping codes join.
 
     Then the table layout: a header label (_CODE_HEAD: CVV, CVV2, CVC, CVC2, CAV2, and a cued CID or CSC) with no
     code after it on its own line, and its row: the next line below that is neither blank nor a rule (---, |---|,
@@ -1723,11 +1801,17 @@ def _card_codes(text):
         if "\n" not in text[m.start():m.start(4)]:  # a code on the next line: the table rules still look below
             inline.append(m.start())
             coded.append(text.rfind("\n", 0, m.start()) + 1)
-    for m in [*_CARD_CODE_GLUED.finditer(text), *_CARD_CODE_SPACED.finditer(text)]:
-        # glued or spaced: only the code is added, the label stays a table header as before (no rule narrows)
+    for m in [*_CARD_CODE_GLUED.finditer(text), *_CARD_CODE_SPACED.finditer(text),
+              *_CARD_CODE_SPLIT.finditer(text), *_CARD_CODE_SPLIT_GLUED.finditer(text)]:
+        # glued, spaced or split: only the code is added, the label stays a table header as before (no rule narrows)
         if m.re is _CARD_CODE_GLUED and len(m.group(4)) == 5 and \
                 not (m.group(1) and m.group(1).lower() != "cav2" and m.group(4)[0] == "2"):
             continue  # 5 digits: only the 2 of a glued CVV2 or CVC2 and its 4-digit code
+        if m.re in (_CARD_CODE_SPLIT, _CARD_CODE_SPLIT_GLUED) and sum(c.isdigit() for c in m.group(4)) not in (3, 4):
+            continue
+        if m.re is _CARD_CODE_SPLIT_GLUED and m.group(1) and m.group(1).lower() != "cav2" and \
+                re.match(r"2\D", m.group(4)):
+            continue  # CVV2 1 2 3: the 2 is the label's, read by _CARD_CODE_SPLIT
         note = m.group(3)
         if m.group(2) and not (note and re.search(r"(?i:digit|back)", note)) and \
                 not cued(m.start(), m.end(), m.group(2).lower().startswith("verification")):
@@ -1796,9 +1880,11 @@ def _card_codes(text):
             found += tokens
     found += _card_codes_r15_table(text, every, cued)  # the union: never less than round 15 hid
     out = []
-    for s, e in sorted(set(found)):
+    for s, e in sorted(set(found)):  # overlapping codes join (CVV: 123 4 is _CARD_CODE's 123 and the split 123 4)
         if not out or s >= out[-1][1]:
             out.append((s, e))
+        elif e > out[-1][1]:
+            out[-1] = (out[-1][0], e)
     return out
 
 
@@ -1855,8 +1941,9 @@ def _header_row(line):
 
 def _code_rest(text, shows):
     """[(start, end, counted)]: the digits of each card security code (_card_codes) left showing (shows(position)),
-    hidden as a card-code, which is held; each code counts once, on its first stretch. A code another span hid whole
-    (an e-mail address's local part) adds nothing."""
+    hidden as a card-code, which is held; each code counts once, on its first stretch. A code other spans hid whole
+    (an address label's value, an e-mail address's local part) adds nothing here: its count rides on the span that
+    hid it (_carried)."""
     out = []
     for cs, ce in _card_codes(text):
         counted, k = False, cs
@@ -1976,13 +2063,18 @@ def _iban_spans(text):
     starts, ends, added, after = [s for s, _ in out], [e for _, e in out], [], 0
     for m in _IBAN_MIXED_START.finditer(text):
         s = m.start()
-        if s < after or text[s - 1:s].isalnum():
+        if text[s - 1:s].isalnum():
             continue
         got = _iban_mixed(text, s, False) or _iban_mixed(text, s, True)
         if got is None or not iban_ok(got[1]):
             continue
         end = got[0]
         if bisect.bisect_left(starts, end) != bisect.bisect_right(ends, s):  # it overlaps a strict IBAN: that one stays
+            continue
+        if s < after:  # one starting inside the last: joined to it, so neither one's characters show
+            if end > after:
+                added[-1] = (added[-1][0], end)
+                after = end
             continue
         added.append((s, end))
         after = end
@@ -1993,8 +2085,9 @@ def _iban_mixed(text, s, grouped):
     """(end, value) of an upper-case IBAN read from s with no label, or None. grouped: groups of 4 with a gap at every
     group's end, each gap a run of up to 16 separators (_IBAN_SEPS, any mix: GB82 WEST-1234 5698.7654 32, column gaps
     of spaces or tabs), or the one line break (_IBAN_WRAP), which may also fall inside a group. Not grouped: compact
-    but for exactly one line break, anywhere after its first four. It ends at its country's length; no letter or
-    digit glued after it, and no digit after a gap on its line. At most 34 characters, 16 per gap and 80 for the line
+    but for exactly one line break, anywhere after its first four. It ends at its country's length with no letter or
+    digit glued after it; what follows past a gap (an amount, a table row's next column) is not read, the exact
+    length and mod-97 (_iban_spans) being its guard. At most 34 characters, 16 per gap and 80 for the line
     break: bounded, so linear over the starts."""
     want = _IBAN_LENGTHS.get(text[s:s + 2])
     if want is None:
@@ -2024,9 +2117,6 @@ def _iban_mixed(text, s, grouped):
     if not grouped and not wrapped:
         return None
     if text[pos:pos + 1].isalnum():
-        return None
-    m = _IBAN_COLS.match(text, pos)
-    if m and text[m.end():m.end() + 1].isdigit():
         return None
     return pos, "".join(value)
 
