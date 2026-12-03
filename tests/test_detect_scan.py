@@ -2001,3 +2001,41 @@ def test_iban_crossing_spans_keep_theirs(text, want, counted):
     red = _split_hidden_and_agree(text, counted)
     assert red == want, red
     assert "GB82" not in red and "WEST" not in red
+
+
+
+# ---------------------------------------------------------------- IBANs after a label: any gaps, no blank line
+@pytest.mark.parametrize("text, want", [
+    ("IBAN: DE89 3704 0044  0532 0130 00", "IBAN: [IBAN]"),  # a column gap
+    ("IBAN DE89 3704 0044\n0532\n0130 00", "IBAN [IBAN]"),  # two line breaks
+    ("IBAN DE8937 0400 4405 3201 3000", "IBAN [IBAN]"),  # irregular grouping
+    ("IBAN: gb82  west 1234\r\n   5698 7654 32x end", "IBAN: [IBAN]x end"),
+    ("IBAN no. NL91\tABNA 0417\n1643 00\nBIC ABNANL2A", "IBAN no. [IBAN]\nBIC ABNANL2A"),
+    ("IBAN DE89 3704 0044 0532 0130 00 BIC COBADEFF", "IBAN [IBAN] BIC COBADEFF"),
+])
+def test_labelled_iban_with_any_gaps_is_hidden_whole(text, want):
+    red = _split_hidden_and_agree(text, {"iban": 1})
+    assert red == want, red
+
+
+@pytest.mark.parametrize("text", [
+    "IBAN DE89 3704 0044\n\n0532 0130 00",  # a blank line ends it
+    "IBAN DE89 3704 0044\n  \n0532 0130 00",
+    "IBAN DE89 3704 0044 0532 0130 001",  # a digit past its length
+    "IBAN DE89 3704 0044 0532 0130 0",  # one short
+    "DE89 3704 0044  0532 0130 00",  # a column gap with no label: no IBAN (a documented gap)
+    "IBAN DE89 3704 0044 " + " " * 50 + "0532 0130 00",  # a gap past 40 blanks
+    # an all-digit ID with a country prefix, or a mod-97 failure: no IBAN
+    "GB83WEST12345698765432", "NO9386011117948", "Order NO12345678901 shipped", "VAT DE123456789",
+    "BIC DEUTDEFF500", "INV-2030-0042",
+])
+def test_iban_more_false_positives_stay(text):
+    red, c = detect.redact(text)
+    assert "iban" not in c and "iban" not in detect.counts(detect.find_spans(text)), (text, red, c)
+
+
+def test_a_letter_glued_before_a_spaced_iban_hides_its_digits_as_a_compact_one():
+    # no label: no IBAN, but its digit run is a long number, as for a compact one glued to a letter
+    for text in ("xGB82 WEST 1234 5698 7654 32", "xGB82WEST12345698765432"):
+        red, c = detect.redact(text)
+        assert c == {"long-number": 1} and "1234" not in red and "5698" not in red, red

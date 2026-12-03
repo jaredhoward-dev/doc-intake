@@ -187,11 +187,18 @@ def labels_hits(spans):
     account number by detect._split_absorbed: _Pieces sharing the span's whole, together covering it exactly) are put
     back together as the whole span, as ssn or itin when a piece is one: a line per piece would show, by its column
     and length, where the SSN sits in the number. Any other span, a piece whose group doesn't cover its whole
-    included (_chained's stretches of a chain), is listed as it is."""
-    groups = {}
+    included (_chained's stretches of a chain), is listed as it is. A span carrying other values' counts (an IBAN a
+    password's span hid whole: a tuple extra, detect._with_ibans) is one line at its place, naming each kind
+    (password+iban), as scan counts both."""
+    groups, carried = {}, {}
     for st, en, kind, tag in spans:
         if getattr(tag, "whole", None) is not None:
             groups.setdefault(tag.whole, []).append((st, en, kind))
+            if isinstance(getattr(tag, "extra", None), tuple):
+                carried.setdefault(tag.whole, []).extend(tag.extra)
+
+    def named(whole, kind):
+        return "+".join([kind, *carried.get(whole, ())])
 
     def tiles(whole, parts):
         pos = whole[0]
@@ -204,12 +211,14 @@ def labels_hits(spans):
     out, done = [], set()
     for st, en, kind, tag in spans:
         whole = getattr(tag, "whole", None)
-        if whole is None or not tiles(whole, groups[whole]):
+        if whole is None:
             out.append((st, en, kind))
+        elif not tiles(whole, groups[whole]):
+            out.append((st, en, named(whole, kind) if isinstance(getattr(tag, "extra", None), tuple) else kind))
         elif whole not in done:
             done.add(whole)
             kinds = [k for _, _, k in groups[whole]]
-            out.append((whole[0], whole[1], next((k for k in kinds if k in ("ssn", "itin")), kinds[0])))
+            out.append((whole[0], whole[1], named(whole, next((k for k in kinds if k in ("ssn", "itin")), kinds[0]))))
     return out
 
 

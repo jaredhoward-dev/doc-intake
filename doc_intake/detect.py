@@ -1253,8 +1253,9 @@ def _first_spans(text, ctx):
 
 class _Piece(str):
     """The tag of a piece cut out of a span (_split_absorbed): whole is the span it was cut from. counts() skips a
-    piece whose counted is False and adds extra, a kind, once: the cut span's kind rides on its first SSN piece, so the
-    span counts once even when the SSN took all of it."""
+    piece whose counted is False and adds extra once: a kind (the cut span's kind rides on its first SSN piece, so the
+    span counts once even when the SSN took all of it), or a tuple of kinds (an IBAN another span hid whole rides on
+    that span, whose tag becomes a _Piece of itself: _with_ibans), each counted once."""
 
     def __new__(cls, tag, whole, counted=True, extra=None):
         out = super().__new__(cls, tag)
@@ -1744,6 +1745,8 @@ _IBAN_SEPS = frozenset(" \t-./   ")
 _IBAN_WRAP = re.compile(r"[ \t]{0,40}\r?\n[ \t]{0,40}(?=[A-Za-z0-9])")
 _IBAN_LABEL = re.compile(r"(?i:(?<![A-Za-z])iban)[^\n]{0,12}\Z")
 _IBAN_REACH = 16  # characters before a value an IBAN label may start in: the label, then up to 12
+_IBAN_GAP = re.compile(r"[^\S\n]{0,40}(?:\r?\n[^\S\n]{0,40})?")  # after a label: blanks, at most one line end each
+_IBAN_LOOSE_CHUNKS = 34  # gaps read after a label, at most: one per character of the longest IBAN
 
 
 def iban_ok(v):
@@ -1783,19 +1786,50 @@ def _iban_at(text, s):
     return pos, "".join(value)
 
 
+def _iban_loose(text, s):
+    """(end, value) of an IBAN read loosely from s, after an IBAN label, or None: letters and digits in groups of any
+    length split by any whitespace run (column gaps, line breaks, any number of them), but no blank line, read to its
+    country's length; the next character may not be a digit. At most 34 groups and 40 blanks either side of each
+    line break: bounded, so linear over the starts."""
+    want = _IBAN_LENGTHS.get(text[s:s + 2].upper())
+    if want is None:
+        return None
+    pos, value = s, []
+    while len(value) < want:
+        if pos >= len(text):
+            return None
+        c = text[pos]
+        if c.isascii() and c.isalnum():
+            value.append(c)
+            pos += 1
+            continue
+        if not value or not c.isspace() or len(value) >= _IBAN_LOOSE_CHUNKS:
+            return None
+        m = _IBAN_GAP.match(text, pos)
+        if m.end() == pos or m.end() >= len(text) or not (text[m.end()].isascii() and text[m.end()].isalnum()):
+            return None  # a blank line, a long gap, or something else after the gap: the value ends short
+        pos = m.end()
+    if pos < len(text) and text[pos].isdigit():
+        return None
+    return pos, "".join(value)
+
+
 def _iban_spans(text):
     """[(start, end)], sorted and disjoint: each IBAN in text (_iban_at) that has its country's length and passes
     mod-97 (iban_ok), with no letter or digit glued to it, in upper case. After an IBAN label (_IBAN_LABEL: up to 12
-    characters before it on its line) any case, and a letter may be glued to either end (IBAN: RefDE12...). A grouped
-    run longer than its country's length is cut to it at a group's end (more groups may follow)."""
+    characters before it on its line) any case, a letter may be glued to either end (IBAN: RefDE12...), and its
+    groups may be any length with any whitespace between them, line breaks too but no blank line (_iban_loose). A
+    grouped run longer than its country's length is cut to it at a group's end (more groups may follow)."""
     out, after = [], 0
     for m in _IBAN.finditer(text):
         s = m.start()
         if s < after:
             continue
         got = _iban_at(text, s)
-        if got is None or not iban_ok(got[1]):
-            continue
+        if got is None or not iban_ok(got[1]):  # after a label, read it again with any gaps (_iban_loose)
+            got = _iban_loose(text, s) if _IBAN_LABEL.search(text, max(0, s - _IBAN_REACH), s) else None
+            if got is None or not iban_ok(got[1]):
+                continue
         end, value = got
         before, nxt = text[s - 1:s], text[end:end + 1]
         glued = (before.isalnum(), nxt.isalnum())

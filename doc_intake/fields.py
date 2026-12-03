@@ -678,14 +678,23 @@ def drop_key(page, span, spans):
     overlaps no detector span. The key is (page, start, end) of the detector span, or of the span it was cut from
     for a piece of one (a fused SSN cut out of an account span, detect._Piece): one hidden value, one key. An SSN or
     ITIN among the spans it overlaps is the one counted, and its kind is an SSN's or ITIN's when any piece of that
-    span is one, so which piece a candidate reached first doesn't change what the value counts as."""
+    span is one, so which piece a candidate reached first doesn't change what the value counts as. When that span
+    carries other values' counts (an IBAN it hid whole: a tuple extra, detect._with_ibans), kind is a tuple, the
+    span's own kind first, so count_drop counts each once, as scan does."""
     whole = [(*getattr(t, "whole", (s, e)), k) for s, e, k, t in spans]
     hit = [h for h, (s, e, _, _) in zip(whole, spans) if span[0] < e and s < span[1]]
     if not hit:
         return None
     s, e, k = next((h for h in hit if h[2] in ("ssn", "itin")), hit[0])
     k = next((x[2] for x in whole if x[:2] == (s, e) and x[2] in ("ssn", "itin")), k)
-    return (page, s, e), k
+    return (page, s, e), _with_carried(k, [t for x, (_, _, _, t) in zip(whole, spans) if x[:2] == (s, e)])
+
+
+def _with_carried(kind, tags):
+    """kind, or (kind, *carried) when tags (of one hidden value's spans) carry other values' counts as a tuple extra
+    (an IBAN a password's span hid whole)."""
+    carried = tuple(x for t in tags if isinstance(getattr(t, "extra", None), tuple) for x in t.extra)
+    return (kind, *carried) if carried else kind
 
 
 def value_drop_key(pages, page, value, kind, cache=None):
@@ -706,19 +715,21 @@ def value_drop_key(pages, page, value, kind, cache=None):
     for s, e, k, t in cache[page]:
         ws, we = getattr(t, "whole", (s, e))
         if want in (norm(text[s:e]), norm(text[ws:we])):
-            hit.append(((page, ws, we), k))
+            hit.append(((page, ws, we), _with_carried(k, [t])))
     if hit:
         return next((h for h in hit if h[1] in ("ssn", "itin")), hit[0])
     return (page, "value", want), kind
 
 
 def count_drop(dropped, seen, key, kind):
-    """Count one dropped value of kind in dropped, once per key in seen (no key: always counted)."""
+    """Count one dropped value of kind in dropped, once per key in seen (no key: always counted). kind may be a tuple
+    (drop_key's, for a span carrying other values' counts): each of its kinds is counted once."""
     if key is not None:
         if key in seen:
             return
         seen.add(key)
-    dropped[kind] = dropped.get(kind, 0) + 1
+    for k in (kind if isinstance(kind, tuple) else (kind,)):
+        dropped[k] = dropped.get(k, 0) + 1
 
 
 class Extraction:
