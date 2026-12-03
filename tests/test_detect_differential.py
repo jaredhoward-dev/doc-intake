@@ -275,9 +275,10 @@ def test_glued_ssns_are_counted_once():
 
 def test_cutting_an_ssn_out_changes_no_other_count(monkeypatch):
     # every kind: cutting a hidden SSN out of the span that hid it (_split_absorbed) adds the SSN and changes no other
-    # kind's count in find_spans. Without the re-scan spans (_rescanned), where redact and find_spans disagree on a
-    # kind other than ssn, itin or a number, round 5 disagreed the same way (redact's re-scans of its own output find
-    # more); with them, find_spans counts at most what redact counts, of every kind
+    # kind's count in find_spans. The re-scan spans (_rescanned) only add, and with them find_spans counts exactly
+    # what redact counts, of every kind: redact counts a re-scan's span only where it hides what the first pass left
+    # showing, so the value round 5's redact counted twice (DL 123-45-67894111-1111-1111-1111: the label reaching the
+    # value's tail again under the first tag) counts once in both
     kinds = ("ssn", "itin")
     texts = list(_corpus(3000))
     full = [detect.counts(detect.find_spans(t)) for t in texts]
@@ -288,14 +289,9 @@ def test_cutting_an_ssn_out_changes_no_other_count(monkeypatch):
     monkeypatch.undo()
     for text, f, c, w in zip(texts, full, split, whole):
         assert {k: n for k, n in c.items() if k not in kinds} == {k: n for k, n in w.items() if k not in kinds}, text
-        r, fr, ff = detect.redact(text)[1], frozen.redact(text)[1], detect.counts(frozen.find_spans(text))
-        for k in set(r) | set(c) | set(fr) | set(ff):
-            if k not in kinds + ("long-number",):
-                assert r.get(k, 0) - c.get(k, 0) == fr.get(k, 0) - ff.get(k, 0), (k, text)
         for k in set(f) | set(c):
             assert c.get(k, 0) <= f.get(k, 0), (k, text)  # the re-scan spans only add
-            if k not in kinds + ("long-number",):
-                assert f.get(k, 0) <= r.get(k, 0), (k, text)
+        assert f == detect.redact(text)[1], text
 
 
 def test_split_span_counts_match_redact():
@@ -303,10 +299,11 @@ def test_split_span_counts_match_redact():
     for text in ("Acct 12345" + s1, "Acct 12345" + s1 + s2 + "12345", "Account: " + s2 + "-12345678901 end",
                  "Acct 12345" + ITIN + " end"):
         assert detect.counts(detect.find_spans(text)) == detect.redact(text)[1], text
-    # redact re-scans its output and finds a second license inside one already hidden; find_spans adds only the digits
-    # those re-scans hide that it left showing (_rescanned), so it counts one, as round 5 did
+    # redact re-scans its output and finds a second license inside one already hidden; both count a re-scan's span
+    # only where it hides digits the first pass left showing (_rescanned), so both count one license, where round 5's
+    # redact counted two
     text = "DL 12345" + s1 + "12345" + s2
-    assert detect.redact(text)[1] == {"drivers-license": 2, "long-number": 1, "ssn": 2}
+    assert detect.redact(text)[1] == {"drivers-license": 1, "long-number": 1, "ssn": 2}
     assert detect.counts(detect.find_spans(text)) == {"drivers-license": 1, "long-number": 1, "ssn": 2}
     assert frozen.redact(text)[1]["drivers-license"] == 2
     assert frozen.counts(frozen.find_spans(text))["drivers-license"] == 1

@@ -1498,3 +1498,23 @@ def test_odd_separator_card_partly_inside_another_span_counts_once():
 def test_many_odd_separator_cards_are_counted_each_once():
     text = "\nItem\n".join(t for t, _ in _ODD_CARDS)
     _odd_hidden_and_agree(text, {"card": len(_ODD_CARDS)})
+
+
+def test_email_after_a_license_labels_chain_of_shapes_is_hidden():
+    # the address's local part runs on from a chain of SSN shapes after a DL label (fuzz case 5831): each pass takes
+    # one more link, the address never matched on its own, and its rest showed. It is hidden whole, counted once.
+    text = "DL 12345266-35-8671-940-71-2293-394-73-0777-000-36-4275-666-92-5980Refab.cd@example.com end"
+    red, c = detect.redact(text)
+    assert "ab.cd" not in red and "example" not in red, red
+    assert red.endswith("[EMAIL] end"), red
+    assert c == detect.counts(detect.find_spans(text)), c
+    assert c["email"] == 1, c
+
+
+def test_ssn_tag_read_as_a_label_counts_no_second_ssn():
+    # pass 1's [SSN] tag is an SSN label to the re-scan, which reads the run fused onto the next SSN shape
+    # (128412032-10-1101) as an SSN; its digits are already hidden as that SSN and its number, so it counts nothing
+    text = "SSN 389-18-5519 x 128412032-10-11015418 end"
+    red, c = detect.redact(text)
+    assert not re.search(r"\d", red.replace("SSN", "")), red
+    assert c == detect.counts(detect.find_spans(text)) == {"ssn": 2, "long-number": 2}, c

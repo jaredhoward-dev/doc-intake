@@ -189,10 +189,13 @@ Read these before trusting it:
   year-month stub (`2030-01-1234-`) is no link (the links after it are hidden, the stub stays), unless an SSN or
   taxpayer-ID label sits before it. A chain ends at anything but a single dash: past a space or a double
   dash the shapes are a separate value, and a dash-joined run of them there is a chain of its own, hidden the same
-  way, and a lone shape there is hidden on its own. Each kind other than
-  `ssn`, `itin` and numbers then counts at most what `redact` counts; `redact` can count more where its re-scans
-  find a value again inside text already hidden (a second license). This makes `find_spans` cost about what
-  `redact` costs. Digits neither scan hides stay showing in both (`SSN: 12345-` then two dash-joined SSNs: the
+  way, and a lone shape there is hidden on its own. `find_spans` and `redact` count alike, kind by kind: a
+  re-scan's span counts only where it hides a letter or digit the first pass left showing, so a value a re-scan
+  finds again inside text already hidden (a license label reaching the value's tail past its own tag, or an `[SSN]`
+  tag read as an SSN label by the next pass) counts once, and a glued value a round-5 span splits counts once.
+  The rest of an e-mail address that a higher-priority span cut into is hidden whole as `[EMAIL]`, counted once
+  (its local part running on from a chain of shapes). This makes `find_spans` cost about what `redact` costs.
+  Digits neither scan hides stay showing in both (`SSN: 12345-` then two dash-joined SSNs: the
   `12345-` stays).
   A card tag shows the last four digits only
   when they are unambiguous: when overlapping Luhn-valid stretches in one run end at different groups, or a

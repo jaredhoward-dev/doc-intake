@@ -906,10 +906,19 @@ def find_spans(text):
     the first shape and its dash, and the second shape, after a dash, is no SSN until that dash is gone). Last, each
     shape of a dash-joined chain that holds a valid one, hidden whole (_chained), as redact hides it: each of its
     passes reaches one link further, so past its pass cap the rest of a longer chain would show. Then each card written
-    with a separator the round-5 scan doesn't take (_odd_cards), hidden as redact hides it (_with_odd_cards)."""
+    with a separator the round-5 scan doesn't take (_odd_cards), hidden as redact hides it (_with_odd_cards). Last,
+    the rest of an e-mail address a higher-priority span cut into (_email_rest)."""
     ctx = _context(text)
     spans = _rescanned(text, _first_spans(text, ctx), _rescans(text, ctx[0]))
-    return _with_odd_cards(text, _chained(text, spans, ctx[1]), ctx[1] + _shape_links(text))
+    spans = _with_odd_cards(text, _chained(text, spans, ctx[1]), ctx[1] + _shape_links(text))
+    covered = _Spans((s, e) for s, e, _, _ in spans)
+    emailed = _Spans((s, e) for s, e, k, _ in spans if k == "email")
+    rest = _email_rest(text, lambda k: not covered.overlapping(k, k + 1), lambda k: bool(emailed.overlapping(k, k + 1)))
+    if not rest:
+        return spans
+    first = next((a, z) for a, z, c in rest)
+    return sorted(spans + [(a, z, "email", TAGS["email"] if c else _Piece(TAGS["email"], first, False))
+                           for a, z, c in rest])
 
 
 def _with_odd_cards(text, spans, glued):
@@ -1061,11 +1070,13 @@ def _first_spans(text, ctx):
     taken = _Spans((s, e) for s, e, _, _ in base)
     added = []
     for gs, ge, gk in glued:
-        pos = gs
+        pos, first = gs, None
         for ts, te in taken.overlapping(gs, ge) + [(ge, ge)]:
             m = re.search(r"\d(?:.*\d)?", text[pos:ts]) if pos < ts else None
-            if m:
-                added.append((pos + m.start(), pos + m.end(), gk, TAGS[gk]))
+            if m:  # a glued value a round-5 span splits counts once, on its first stretch, as redact counts it
+                a, z = pos + m.start(), pos + m.end()
+                added.append((a, z, gk, TAGS[gk] if first is None else _Piece(TAGS[gk], first, False)))
+                first = first or (a, z)
             pos = max(pos, te)
     ssns = _Spans([(s, e) for s, e, k, _ in base if k in ("ssn", "itin")])
     glued_at = _Spans((s, e) for s, e, _ in glued)
@@ -1184,7 +1195,8 @@ def has_credentials(c):
 def redact(text, max_passes=3):
     """(redacted text, counts per kind). Runs the round-5 redaction as it was (find its spans, replace them, re-scan
     the result so an overlap can't leave a value behind), tracking where each character came from; then a tag whose
-    last four could be an SSN's or a guess loses its digits, and a glued SSN's digits still showing are hidden."""
+    last four could be an SSN's or a guess loses its digits, and a glued SSN's digits still showing are hidden. A
+    re-scan's span counts only where it hides what the first pass left showing, as find_spans counts it."""
     red, total, _ = _redact_map(text, max_passes)
     return red, total
 
@@ -1196,17 +1208,19 @@ def _redact_map(text, max_passes=3):
     bare = {}  # tag id -> the digitless tag, for tags that must lose their digits
     glued = None
     as_ssn = set()
+    later, ctx0 = [], None  # a re-scan's spans, counted after the passes as find_spans counts them (_rescanned)
     cur, n = text, 0
     for p in range(max_passes):
         base, g, quiet, overlong = _context(cur)
         if p == 0:
-            glued = g
+            glued, ctx0 = g, (base, g, quiet, overlong)
         if not base:
             break
-        total.update(k for _, _, k, _ in base)
-        for s, e, k, _ in base:  # where an SSN or ITIN was counted, in text's positions
-            if k in ("ssn", "itin"):
-                as_ssn.update(o for o in orig[s:e] if o is not None)
+        if p == 0:
+            total.update(k for _, _, k, _ in base)
+            as_ssn.update(o for s, e, k, _ in base if k in ("ssn", "itin") for o in range(s, e))  # where one counted
+        else:
+            later.extend((k, [o for o in orig[s:e] if o is not None]) for s, e, k, _ in base)
         glued_at = _Spans((s, e) for s, e, _ in glued)
         ssns = _Spans([(s, e) for s, e, k, _ in base if k in ("ssn", "itin")])
 
@@ -1230,6 +1244,15 @@ def _redact_map(text, max_passes=3):
             pos = e
         chars, orig, tid = nc + chars[pos:], no + orig[pos:], nt + tid[pos:]
         cur = "".join(chars)
+    # a re-scan's span counts only where it hides a letter or digit the first pass's spans and the glued SSNs left
+    # showing, as find_spans counts it (_rescanned): a tag read as a label ([SSN] then 128412032-10-1101) must not
+    # count the digits of a value already counted once
+    added = set()
+    if later:
+        first = _first_spans(text, ctx0)
+        added = set(_rescanned(text, first, later)) - set(first)
+        total.update(counts(list(added)))
+        as_ssn.update(o for s, e, k, _ in added if k in ("ssn", "itin") for o in range(s, e))
     # each shape of a dash-joined chain, and each lone valid shape a dash or word touches, is hidden too, as a glued
     # shape, whatever reaches into it (_shape_links): for a chain, the
     # passes reach one link further each, so past the pass cap the rest of a longer chain would show, and a chain
@@ -1282,7 +1305,7 @@ def _redact_map(text, max_passes=3):
     # then the tags that lose their digits, and each stretch of a glued SSN's digits still showing, hidden as it
     glued_at = _Spans((s, e) for s, e, _ in glued)
     kinds = {(s, e): k for s, e, k in glued}
-    out, i, seen, kept = [], 0, set(), []
+    out, i, seen, kept, kept_at = [], 0, set(), [], {}
     while i < len(chars):
         t, o = tid[i], orig[i]
         if t is not None and t in bare:
@@ -1312,13 +1335,60 @@ def _redact_map(text, max_passes=3):
         out.append(chars[i])
         if o is not None:
             kept.append(o)
+            kept_at[o] = len(out) - 1
         i += 1
     # a glued SSN or ITIN whose digits another span hid whole (an account or card run reaching over it) is counted
     # too, once: unless its digits showed above or a span of its kind already took part of it
     for gs, ge, gk in glued or ():
         if gk in ("ssn", "itin") and (gs, ge) not in seen and not any(o in as_ssn for o in range(gs, ge)):
             total[gk] += 1
+    # and a glued shape's neighbour run a re-scan hid whole, where the first pass left a digit of it showing: counted
+    # as find_spans counts it (_first_spans), not dropped because a re-scan's span (one it doesn't count) took it
+    if later:
+        taken = _Spans((s, e) for s, e, _, _ in ctx0[0])
+        for gs, ge, gk in ctx0[1]:
+            if gk not in ("ssn", "itin") and (gs, ge) not in seen:
+                pos = gs
+                for ts, te in taken.overlapping(gs, ge) + [(ge, ge)]:
+                    if pos < ts and re.search(r"\d", text[pos:ts]):
+                        total[gk] += 1
+                        break
+                    pos = max(pos, te)
+    # last, the rest of an e-mail address a higher-priority span cut into (_email_rest), as find_spans hides it
+    emailed = {o for s, e, k, _ in list(ctx0[0] if ctx0 else ()) + list(added) if k == "email" for o in range(s, e)}
+    rest = _email_rest(text, kept_at.__contains__, emailed.__contains__)
+    if rest:
+        drop, tag_at = set(), {}
+        for a, z, counted in rest:
+            total["email"] += counted
+            drop.update(kept_at[o] for o in range(a, z))
+            tag_at[kept_at[a]] = TAGS["email"]
+        out = [tag_at.get(j, c) for j, c in enumerate(out) if j in tag_at or j not in drop]
+        kept = [o for o in kept if kept_at[o] not in drop]
     return "".join(out), dict(total), kept
+
+
+def _email_rest(text, shows, emailed):
+    """[(start, end, counted)]: each stretch of an e-mail address (_email_spans of text) that a higher-priority
+    span cut into and left showing (shows(position)), holding a letter or digit, hidden whole as an e-mail address
+    (a chain of SSN shapes the address's local part runs on from: 4275-666-92-5980Refn8x@example.com, its links taken
+    pass by pass until the pass cap, the address never matched on its own). The first stretch is counted unless part
+    of the address was already hidden as one (emailed(position))."""
+    out = []
+    for es, ee in _email_spans(text):
+        counted, k = any(emailed(j) for j in range(es, ee)), es
+        while k < ee:
+            if not shows(k):
+                k += 1
+                continue
+            j = k
+            while j < ee and shows(j):
+                j += 1
+            if _ALNUM.search(text, k, j):
+                out.append((k, j, not counted))
+                counted = True
+            k = j
+    return out
 
 
 
