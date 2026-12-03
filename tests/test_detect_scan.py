@@ -102,7 +102,35 @@ def test_dotted_card_needs_luhn_and_card_groups():
               "4111.1111", "1234.5678.90"):
         assert detect.find_spans(t) == [], t
     assert "card" not in detect.counts(detect.find_spans("pi 3.14159265358979"))
-    assert detect.find_spans("build 2024.1234.5678.9") == []  # dotted 13 digits failing Luhn: too short to hide
+    assert detect.find_spans("build 2024.1234.5678.9") == []  # dotted 13 digits failing Luhn, no issuer prefix
+
+
+@pytest.mark.parametrize("text", [
+    "Ref 4111.1111.1111.2 end",  # 4.4.4.1, a 13-digit Visa prefix
+    "card 4111.1111.1111.1",
+    "Ref 3600.000000.0001",  # 4.6.4, a 14-digit Diners prefix
+    "Ref 3600.0000.0000.01.",  # 4.4.4.2, a sentence's full stop after it
+    "(4111.1111.1111.2)",
+])
+def test_dotted_luhn_failing_13_or_14_digits_with_a_prefix_are_a_number(text):
+    red, c = detect.redact(text)
+    assert c == {"long-number": 1} and detect.counts(detect.find_spans(text)) == c, (red, c)
+    assert not re.search(r"\d", red), red
+
+
+@pytest.mark.parametrize("text", [
+    "4111.1111.1111",  # 12 digits: no card is that short, and spaced 4111 1111 1111 stays too
+    "Ref 4111.1111.1111.11",  # 14 digits starting 4: no Visa length
+    "v4111.1111.1111.2", "1.4111.1111.1111.2", "4111.1111.1111.2.5", "4111.1111.1111.2-3",
+    "build 2024.1234.5678.9", "192.168.10.200", "12.345.678", "v2.10.3", "1.234.567,89",
+    "Ref 4111.1111 1111.2",  # mixed separators
+])
+def test_dotted_short_runs_that_are_no_misread_card_stay(text):
+    assert detect.find_spans(text) == [] and detect.redact(text) == (text, {}), text
+
+
+def test_dotted_luhn_valid_13_digits_stay_a_card():
+    assert detect.counts(detect.find_spans("Visa 4222.2222.2222.2")) == {"card": 1}
 
 
 def _card_only(text):
@@ -1479,6 +1507,30 @@ def test_cards_in_an_unlabelled_list_are_found_line_by_line():
     assert _odd_hidden_and_agree(text, {"card": 2}) == "Ref [CARD-last4:1111]\n[CARD-last4:4444]\n2542\n6991 end"
     table = "4111 1111 1111\n1111 2542 6991\n1950 9313 4517"
     assert detect.find_spans(table) == [] and detect.redact(table) == (table, {})
+
+
+@pytest.mark.parametrize("text,want,n", [
+    # a card one group per line at the start of an unlabelled list, other groups on its last line (fuzz case 48750)
+    ("Paid (3589\r\n3060\r\n9407\r\n3966\t 4229 9548 3179 5658 end",
+     "Paid ([CARD-last4:3966]\t [CARD-last4:5658] end", 2),
+    ("Lines\n4111\n1111\n1111\n1111 2542 6991", "Lines\n[CARD-last4:1111] 2542 6991", 1),
+    ("2542 6991 4111\n1111\n1111\n1111", "2542 6991 [CARD-last4:1111]", 1),  # at the list's end
+])
+def test_card_one_group_per_line_at_an_unlabelled_lists_edge_is_hidden(text, want, n):
+    assert _odd_hidden_and_agree(text, {"card": n}) == want
+
+
+@pytest.mark.parametrize("text", [
+    "2542\n6991\n4111\n1111\n1111\n1111",  # one number per line: a column of six, no four of it a card
+    "4111\n1111\n1111\n1111\n2542\n6991",
+    "2542 6991\n4111\n1111\n1111\n1111 end",  # the column's top joins the line above by a line break
+    "2542 4111\n1111\n1111\n1111 6991 2030",  # inside the list, not at its edge
+    "4111\n1111\n1111\n\n1111 2542 6991",  # a blank line inside
+    "4111,\n1111,\n1111,\n1111, 2542, 6991",  # a CSV column: commas in the gaps
+    "4111\n1111\n1111\n11112 2542 6991",  # a group of five
+])
+def test_card_shaped_column_inside_an_unlabelled_list_stays(text):
+    assert detect.find_spans(text) == [] and detect.redact(text) == (text, {})
 
 
 def test_account_on_the_line_above_an_odd_card_keeps_its_digits():

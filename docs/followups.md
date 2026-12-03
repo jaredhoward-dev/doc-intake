@@ -35,12 +35,17 @@ Known gaps, each with what was seen. Fake data only in any example.
   `Qty  4201  2033  5179  2931` comes out as `Qty  [CARD-last4:2931]`. The round-5 scan already hides the same
   groups with single spaces, a missed card can't be undone, and a dropped field shows in the dropped count.
   Pinned in `test_double_space_column_of_card_shaped_groups_is_hidden`.
-- **A card one group per line in an unlabelled list of numbers shows (decided: accepted).** A run of six or more
-  four-digit groups split by line breaks, commas, slashes, bars or underscores reads as a list (store numbers,
-  a row of IDs), and without a card label near it a card in it is found only as a whole line. So a card written
-  one group per line right beside another card or other four-digit groups, with no label, shows (fuzz case
-  48750 of a 50000-case run, skipped for that card in `ACCEPTED_SHOWING`). Without the rule a list of six store
-  numbers read as a card about 1 time in 10.
+- **A card one group per line in an unlabelled list of numbers: hidden at the list's edge (decided: accepted).** A
+  run of six or more four-digit groups split by line breaks, commas, slashes, bars or underscores reads as a list
+  (store numbers, a row of IDs), and without a card label near it a card in it is found only as a whole line, or
+  as four groups one per line that begin or end the list with the groups beside them on the same line (fuzz case
+  48750 of a 50000-case run, accepted to show until round 18). Still showing: such a card inside the list, after a
+  blank line, or whose column continues on the line above or below (`2542 6991` then the card's four lines): a
+  list one number per line is that column, and without the rule a list of six store numbers read as a card about
+  1 time in 10. The cost: a ragged table of four-digit numbers (one to two a row) whose first or last four
+  stack one per line and pass an issuer prefix and Luhn is hidden as a card; on random such tables that rose from
+  about 0.8% to 1.3% of tables (1-3 a row: 0.3% to 0.5%), while lists one number per line and rows of IDs stay at
+  none. Pinned in `test_card_shaped_column_inside_an_unlabelled_list_stays`.
 - **A routing number a dash touches: fixed (found by `tests/test_detect_fuzz.py`).** A 9-digit number passing the
   ABA checksum was hidden only with no digit or dash on either side, so `ABA-111111118` and `Routing 111111118-`
   showed. Now a dash may touch it on either side, with no digit glued to it (`ABA-111111118-22` hides the nine

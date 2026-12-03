@@ -20,7 +20,7 @@ context the detectors promise to hide it in (docs/engine.md, Limits). For every 
 Every value is built at run time from a fixed seed, so nothing here is a real number. For a longer run:
 `DOC_INTAKE_FUZZ_CASES=50000 python3 -I -m pytest -q tests/test_detect_fuzz.py` (about a minute; 5000 cases take
 about 7 seconds). A failure names the case index and its text, so `_case(index)` rebuilds it. ACCEPTED_SHOWING names
-the one case of a 50000-case run whose plant is accepted to show.
+any case whose plant is accepted to show (none now: 50000 cases hide every plant).
 """
 import os
 import random
@@ -34,9 +34,9 @@ from doc_intake import detect
 
 SEED = 20261202
 CASES = int(os.environ.get("DOC_INTAKE_FUZZ_CASES", "300"))
-# Cases whose planted card is accepted to show (docs/followups.md, decided): a card written one group per line in
-# an unlabelled list of four-digit groups, beside another card. Property 1 skips card plants there; the rest holds.
-ACCEPTED_SHOWING = {48750: "card"}
+# Cases whose plant is accepted to show (docs/followups.md, decided): {index: kind}. Property 1 skips plants of that
+# kind there; the rest holds. Case 48750 (a card one group per line in an unlabelled list) is hidden since round 18.
+ACCEPTED_SHOWING = {}
 SLOW = 1.0  # seconds a case may take, generous so a busy CI runner isn't flaky
 
 WORDS = ["Total", "Subtotal", "TAX", "Qty", "Item", "Store", "Thank", "you", "Cashier", "Ref", "Order", "SKU", "Paid",
