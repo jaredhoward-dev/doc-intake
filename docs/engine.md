@@ -234,18 +234,23 @@ Read these before trusting it:
   An IBAN (a country code, 2 check digits and 11 to 30 letters and digits) is hidden whole as `[IBAN]`, kind
   `iban`, counted once, when its length is its country's (the IBAN registry's table) and it passes the ISO 13616
   mod-97 check (check digits 02 to 98): compact (`GB82WEST12345698765432`) or in groups of 4 split by one space,
-  dash or no-break space, the same throughout (`GB82 WEST 1234 5698 7654 32`), in upper case, or in any case right
-  after an `IBAN` label. The tag shows no characters. A grouped run longer than the country's length is cut to it
-  (`DE89 3704 0044 0532 0130 00 1234` keeps the `1234`). It is found after everything else and takes the place of
-  the spans inside it (the `[NUMBER]` the long digit run made, an account or member ID label's value), whose counts
-  go with them, so it covers every character they hid; a span that runs past either end of it, or a held one,
-  stays, and the rest of the IBAN still showing is hidden as `[IBAN]`, counted once (`GB82 WEST 1234 5698 7654
-  32@example.com` gives `[IBAN] [NUMBER] [EMAIL]`). Not found: a country missing from the table, mixed separators,
-  column gaps and other separators (tab, dot, slash, thin or narrow no-break space), an IBAN glued to a letter or
-  wrapped across lines, lower case with no label or with words between the label and it (`IBAN number: gb82...`),
-  and a failing check digit (its digits are still a long number). Names are not detected at all. Other layouts,
-  other countries' formats (national account numbers, other than IBANs) and numbers broken up by OCR errors slip
-  through.
+  tab, dash, dot, slash, no-break, thin or narrow no-break space, the same throughout (`GB82 WEST 1234 5698 7654
+  32`, `GB82.WEST.1234...`), with at most one line break at a group's end (`GB82 WEST 1234` then `5698 7654 32` on
+  the next line), in upper case. Right after an `IBAN` label (up to 12 characters before it, on its line: `IBAN
+  number: `, `IBAN (EUR): `) any case is taken, and a letter may be glued to either end (`IBAN: RefDE12...`, `IBAN
+  DE12...x`). The tag shows no characters. A grouped run longer than the country's length is cut to it (`DE89 3704
+  0044 0532 0130 00 1234` keeps the `1234`). It is found after everything else and takes the place of the spans
+  inside it (the `[NUMBER]` the long digit run made, an account or member ID label's value), whose counts go with
+  them, so it covers every character they hid; a span that runs past either end of it, or a held one, stays, and
+  the rest of the IBAN still showing is hidden as `[IBAN]` (`GB82 WEST 1234 5698 7654 32@example.com` gives `[IBAN]
+  [NUMBER] [EMAIL]`). Every IBAN found counts once, however it is hidden: one a held or other span hides whole
+  (`password: GB82WEST...` gives `[SECRET]`, counts `password 1, iban 1`) has its count ride on that span, so a
+  re-scan's span reaching over it never takes the count away. Not found: a country missing from the table, mixed
+  separators, column gaps, a compact IBAN broken across lines or one broken at more than one line or mid-group, a
+  letter glued to it or lower case with no label (`RefDE12...`: its digits are still a long number, the country
+  code and check digits show), a digit glued to it, and a failing check digit. Names are not detected at all. Other
+  layouts, other countries' formats (national account numbers, other than IBANs) and numbers broken up by OCR
+  errors slip through.
 - **Held kinds: secret material, never extracted.** A file with a private key, an API key, a 2FA secret or backup
   codes, a labelled password, PIN or secret, or a labelled card security code (`card-code`) is held (`scan` moves
   it to `.held/`, `extract` and `fields` refuse it); its spans show as `[SECRET]`. A card security code is 3 or 4
