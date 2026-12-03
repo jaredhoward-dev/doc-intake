@@ -49,8 +49,9 @@ Known gaps, each with what was seen. Fake data only in any example.
   other digits is part of a 10+ digit run, hidden as a long number and not counted as a routing number; one in a mail
   transport header still shows.
 - **Split SSNs and EINs (decided: favour hiding).** A valid 3-2-4 split by one space, dot or slash, or a spaced dash,
-  the same in both gaps, is hidden as an SSN or ITIN with no label unless a digit group touches it; an EIN split by a
-  space or dot is hidden only after an EIN or federal tax ID label. The cost: a version string or a row of quantities
-  whose groups make a valid 3-2-4 (`Version 123.45.6789`, `Qty 123 45 6789`) is hidden as an SSN and its field
-  dropped. Still showing: mixed gaps (`531 72.4086`), column gaps, a split shape a digit group touches
-  (`1 531 72 4086 2`), and an unlabelled split EIN.
+  the same in both gaps, is hidden as an SSN or ITIN with no label unless a bare number that shows touches it (a
+  neighbour another value hides, a date, a time or a dashed ID doesn't block it); an EIN split by a space or dot is
+  hidden only after an EIN or federal tax ID label. The cost: a version string, an amount or a row of quantities
+  whose groups make a valid 3-2-4 (`Version 123.45.6789`, `Amt 123.45.6789`, `Qty 123 45 6789 pcs`) is hidden as an
+  SSN and its field dropped. Still showing: mixed gaps (`531 72.4086`), column gaps, a split shape beside a bare
+  number (`1 531 72 4086 2`, `ID 12345 531 72 4086`), and an unlabelled split EIN.
