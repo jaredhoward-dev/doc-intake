@@ -1735,6 +1735,22 @@ def test_two_labelled_values_survive_the_re_scan(text, want):
     ("Visa    CVV\n123   12/30", "Visa    CVV\n[SECRET]   12/30", {"card-code": 1}),
     ("Name CVV Exp\nJ Doe 123 12/30", "Name CVV Exp\nJ Doe [SECRET] 12/30", {"card-code": 1}),
     (f"Card  CVV\n{CARD}   123", "Card  CVV\n[CARD-last4:1111]   [SECRET]", {"card": 1, "card-code": 1}),
+    # a card on the row: each token on it outside the card is a code, whatever its column
+    (f"Card CVV\n{CARD} 123", "Card CVV\n[CARD-last4:1111] [SECRET]", {"card": 1, "card-code": 1}),
+    (f"Card number  CVV\n{CARD_SPACED}  123", "Card number  CVV\n[CARD-last4:1111]  [SECRET]",
+     {"card": 1, "card-code": 1}),
+    # ...but not under a label whose line holds its own code (fuzz case 19270)
+    (f"CVV2/CVC2 0514\nx) {CARD}, .) Ref 0941 - 5013", "CVV2/CVC2 [SECRET]\nx) [CARD-last4:1111], .) Ref 0941 - 5013",
+     {"card": 1, "card-code": 1}),
+    # a code on the line after its label, beside other figures (round 15's reading, kept)
+    ("Name    CVV\nJohn    123    456", "Name    CVV\nJohn    [SECRET]    456", {"card-code": 1}),
+    ("Visa card    CVV\n123    7", "Visa card    CVV\n[SECRET]    7", {"card-code": 1}),
+    ("Card ending 1111    CVV\n123    $45.00", "Card ending 1111    CVV\n[SECRET]    $45.00", {"card-code": 1}),
+    ("Card holder  CID\n1234   99", "Card holder  CID\n[SECRET]   99", {"card-code": 1}),
+    ("Receipt\nVisa CVV\nAuth 1234", "Receipt\nVisa CVV\nAuth [SECRET]", {"card-code": 1}),
+    # accepted false positives, pinned: figures under a CVV header with no digit are taken as codes
+    ("Total    CVV\n 100    200", "Total    CVV\n [SECRET]    [SECRET]", {"card-code": 2}),
+    ("Name CVV Exp\nJ Doe 123 456 789", "Name CVV Exp\nJ Doe [SECRET] [SECRET] 789", {"card-code": 2}),
     ("verification code 1234 for your credit card", "verification code [SECRET] for your credit card",
      {"card-code": 1}),
     ("CAV2 123", "CAV2 [SECRET]", {"card-code": 1}),
@@ -1776,16 +1792,13 @@ def test_labelled_card_security_code_is_hidden_and_held(text, want, counted):
     "Your card. Verification code 123",
     "CVV: 1 2 3",  # digits split by spaces: a documented gap
     "Name   CVV\nJ Doe  x          123",  # a cell outside the label's columns
-    # a label's line that isn't a header for the figures below it: prose with a digit, single spaces over two or more
-    # tokens, two cells over another number, cells too short to be a code, a pipe table's row holding the word
+    # a label's line that isn't a header for the figures below it: prose with a digit, a figure off the label's
+    # columns, cells too short to be a code, a pipe table's row holding the word
     "Total CVV 5 items\n 100  200",
-    "Name CVV Exp\nJ Doe 123 456 789",
     "Please enter your CVV below\n  x  123",
     "Please enter your CVV below",
     "Item   CVV\nwidget   12   9",
     "| Item | Qty | Price |\n| CVV cable | 123 | 4.99 |",
-    "Total    CVV\n 100    200",
-    "Total    CVV\n 100    $2.00",
 ])
 def test_card_security_code_false_positives_stay(text):
     red, c = detect.redact(text)
@@ -1838,6 +1851,10 @@ def _iban_groups(iban, sep=" "):
     (f"Policy {IBAN_NL}", "Policy [IBAN]"),  # a member-id span over the same characters goes too
     (f"{_iban_groups(IBAN_DE)} 1234 end", "[IBAN] 1234 end"),  # a group past the country's length is no part of it
     (f"IBAN {IBAN_GB}\nIBAN {IBAN_DE}", "IBAN [IBAN]\nIBAN [IBAN]"),
+    # after a label, a gap inside the country code and check digits too, bounded, one line break at most
+    (f"IBAN: {IBAN_GB[:2]}  {IBAN_GB[2:4]}\n{IBAN_GB[4:]}", "IBAN: [IBAN]"),
+    (f"IBAN: {IBAN_GB[:2]} {IBAN_GB[2:]}", "IBAN: [IBAN]"),
+    (f"IBAN    {IBAN_DE[:2]}\n  {IBAN_DE[2:4]} {IBAN_DE[4:]}", "IBAN    [IBAN]"),
 ])
 def test_iban_is_hidden_whole(text, want):
     n = want.count("[IBAN]")
@@ -1873,6 +1890,8 @@ def _bad_digit(iban):
     "x" + IBAN_GB, IBAN_GB + "x",  # inside a longer word
     "GB82 WEST-1234 5698 7654 32",  # mixed separators
     "GB82  WEST  1234  5698  7654  32",  # double spaces: column gaps
+    f"Ref {IBAN_GB[:2]} {IBAN_GB[2:]}",  # a gap inside its first four with no IBAN label
+    f"IBAN: {IBAN_GB[:2]}\n\n{IBAN_GB[2:]}",  # a blank line inside it
     "NO0000000000040", "NO0100000000022", "NO9900000000004",  # mod-97 passes, but check digits 00, 01 and 99 can't be
 ])
 def test_iban_false_positives_stay(text):

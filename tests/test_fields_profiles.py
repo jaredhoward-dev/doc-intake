@@ -1100,6 +1100,16 @@ def test_value_drop_key_names_an_iban_a_span_carries():
     assert fx.value_drop_key([(1, text)], 1, IBAN_MAIL, "email") == ((1, s, e), ("email", "iban"))
 
 
+def test_value_drop_key_prefers_an_ssn_that_carries_an_iban():
+    # two spans of one hidden value read as the model's value: the SSN piece wins even when it carries an IBAN's
+    # count, which makes its kind a tuple only after the choice
+    text = "Ref 12345" + SSN.replace("-", "")
+    whole = (4, len(text))
+    cache = {1: [(4, 9, "account", detect._Piece("[ACCOUNT]", whole)),
+                 (9, len(text), "ssn", detect._Piece("[SSN]", whole, True, ("iban",)))]}
+    assert fx.value_drop_key([(1, text)], 1, text[4:], "x", cache) == ((1, *whole), ("ssn", "iban"))
+
+
 def test_count_drop_counts_each_kind_of_a_tuple_once():
     dropped, seen = {}, set()
     fx.count_drop(dropped, seen, (1, 0, 5), ("password", "iban"))

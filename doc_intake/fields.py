@@ -702,7 +702,8 @@ def value_drop_key(pages, page, value, kind, cache=None):
     that reads as the same value (letters and digits, case ignored), so a model candidate on a value the extractor
     already counted counts nothing, else a key of the page and the value itself (held in memory only, never
     written) so several candidates on one value count once. cache: page -> its find_spans, kept by the caller so
-    a model that returns many sensitive values scans each page once."""
+    a model that returns many sensitive values scans each page once. An SSN or ITIN among the matching spans is the
+    one returned; kind is a tuple when that span carries other values' counts (_with_carried)."""
     norm = lambda x: re.sub(r"[\W_]", "", str(x)).casefold()  # noqa: E731
     want = norm(value)
     if not want:
@@ -715,9 +716,10 @@ def value_drop_key(pages, page, value, kind, cache=None):
     for s, e, k, t in cache[page]:
         ws, we = getattr(t, "whole", (s, e))
         if want in (norm(text[s:e]), norm(text[ws:we])):
-            hit.append(((page, ws, we), _with_carried(k, [t])))
-    if hit:
-        return next((h for h in hit if h[1] in ("ssn", "itin")), hit[0])
+            hit.append(((page, ws, we), k, t))
+    if hit:  # an SSN or ITIN first, chosen by the span's own kind before any carried counts make it a tuple
+        key, k, t = next((h for h in hit if h[1] in ("ssn", "itin")), hit[0])
+        return key, _with_carried(k, [t])
     return (page, "value", want), kind
 
 
