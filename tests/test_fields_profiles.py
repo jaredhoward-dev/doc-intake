@@ -949,3 +949,170 @@ def test_a_year_after_a_month_and_a_usage_range():
     usage = _one("usage", ["reading"])
     assert _run(usage, "Reading 100-200 kWh\n") == ({}, {})
     assert _run(usage, "Reading 200 kWh\n") == ({"v": "200 kWh"}, {})
+
+
+def test_offer_returns_false_only_for_a_rejection():
+    """offer's contract (rules that take their first find test `is not False`): False only when the user marked the
+    value wrong, so the rule goes on to its next find; True for every other outcome, kept or refused."""
+    prof = _one("money", ["total"])
+    page = "Total:  $12.00\nTotal:  $15.00\nTotal:  $1,234.00\n"
+    first, second = page.index("$12.00"), page.index("$15.00")
+    rej = {"group": "g", "plan": None, "row": None, "field": "v", "page": 1, "label": "total",
+           "span": [first, first + 6]}
+    ex = fx.Extraction(prof, rejected=[rej], pages=[(1, page)])
+    assert ex.offer("g", None, None, "v", "money", "$12.00", 1, "total", "x", (first, first + 6)) is False
+    assert ex.records() == []
+    assert ex.offer("g", None, None, "v", "money", "$15.00", 1, "total", "x", (second, second + 6)) is True
+    assert [r["value"] for r in ex.records()] == ["$15.00"]
+    # refused for other reasons: never False, so a rule doesn't treat them as the user's rejection
+    assert ex.offer("g", None, None, "w", "money", "$1.00", 1, "sum", "x") is True  # outside the allowlist
+    assert ex.offer("g", None, None, "v", "money", "$1.00", 1, "sum", "x", rank=5) is True  # worse rank than held
+    third = page.index("$1,234.00")
+    assert ex.offer("g", None, None, "v", "money", "$1,234.00", 1, "total", "x", (third, third + 9),
+                    [(third, third + 9, "account", "")]) is True  # on a detector region: dropped and counted
+    assert ex.offer("g", None, None, "v", "money", "$1", 1, "total", "x", (third, third + 2)) is True  # slice of more
+    assert [r["value"] for r in ex.records()] == ["$15.00"]
+    assert ex.dropped == {"account": 1}
+
+
+def test_a_fused_ssn_in_an_account_value_is_dropped_as_an_ssn():
+    # an SSN fused onto a short account value: find_spans cuts it out of the account span; the value never reaches the
+    # result, and it counts once, as the SSN
+    value = "12345" + SSN
+    for prof, text in ((_one("ref", ["acct"]), f"Acct {value}\n"),
+                       (_one("ref", ["acct", ["buyer signs", "line"]]), f"Acct {value}     Buyer Signs X\n")):
+        recs, dropped, _ = fx.extract(prof, [(1, text)], "x")
+        assert recs == [] and dropped == {"ssn": 1}
+        assert SSN not in json.dumps(recs) and "6495" not in json.dumps(recs)
+
+
+def test_a_value_reached_on_two_pieces_of_one_cut_span_counts_once():
+    # two rules reach the same hidden value, one on the account piece and one on the SSN piece: keyed on the span both
+    # were cut from, so it counts once
+    text = "Acct 12345" + SSN
+    spans = detect.find_spans(text)
+    assert [k for _, _, k, _ in spans] == ["account", "ssn"]
+    (as_, ae, _, _), (ss, se, _, _) = spans
+    ex = fx.Extraction(_one("ref", ["acct"]))
+    ex.offer("g", None, None, "v", "ref", text[as_:ae], 1, "acct", "x", (as_, ae), spans)
+    ex.offer("g", None, None, "v", "ref", text[ss:se], 1, "acct", "x", (ss, se), spans)
+    assert ex.records() == [] and sum(ex.dropped.values()) == 1
+
+
+# ---------------------------------------------------------------- counting a dropped value once
+LABEL_ONLY = "1234567"  # made up: no detector flags it alone, an account detector does after "Account number"
+
+
+def test_a_label_sensitive_value_two_rules_reach_counts_once():
+    """A value sensitive only with its label ("Account number" then digits) is keyed on its own spot: two rules
+    offering it at that spot count one account, and the caller's seen set holds that one key."""
+    assert fx.sensitive(LABEL_ONLY) is None and fx.sensitive(LABEL_ONLY, "Account number") == "account"
+    seen = set()
+    ex = fx.Extraction(_one("ref", ["account number"]), seen=seen)
+    for order in (1, 2):
+        ex.offer("g", None, None, "v", "ref", LABEL_ONLY, 1, "Account number", "x", (15, 22), order=order)
+    assert ex.records() == [] and ex.dropped == {"account": 1} and seen == {(1, 15, 22)}
+
+
+def test_a_label_sensitive_value_without_a_spot_counts_every_time():
+    """With no spot (span None) there is nothing to key on: each offer counts, and seen stays empty."""
+    seen = set()
+    ex = fx.Extraction(_one("ref", ["account number"]), seen=seen)
+    for order in (1, 2):
+        ex.offer("g", None, None, "v", "ref", LABEL_ONLY, 1, "Account number", "x", order=order)
+    assert ex.records() == [] and ex.dropped == {"account": 2} and seen == set()
+
+
+def test_extract_fills_the_callers_seen_set_once_per_value():
+    seen = set()
+    recs, dropped, _ = fx.extract(_one("ref", ["account number"]), [(1, f"Account number   {LABEL_ONLY}\n")], "x",
+                                  seen=seen)
+    assert recs == [] and sum(dropped.values()) == 1 and len(seen) == 1
+
+
+def test_drop_key_counts_a_cut_span_as_its_ssn_whichever_piece_comes_first():
+    """Two pieces cut out of one span (detect._Piece): either piece gives the span's key, and the kind is the SSN's
+    even when the account piece is the one reached."""
+    whole = (0, 16)
+    spans = [(0, 5, "account", detect._Piece("[ACCOUNT]", whole)), (5, 16, "ssn", detect._Piece("[SSN]", whole))]
+    assert fx.drop_key(1, (0, 3), spans) == ((1, 0, 16), "ssn")
+    assert fx.drop_key(1, (6, 9), spans) == ((1, 0, 16), "ssn")
+    assert fx.drop_key(1, (0, 16), spans[::-1]) == ((1, 0, 16), "ssn")
+    assert fx.drop_key(1, (20, 25), spans) is None
+
+
+@pytest.mark.parametrize("text, value", [
+    ("Card " + CARD[:4] + " " + CARD[4:8] + " " + CARD[8:12] + " " + CARD[12:], CARD),  # spaces on the page only
+    ("MBI " + "1EG4-TE5-MK73", "1eg4te5mk73"),                                          # case and dashes
+])
+def test_value_drop_key_finds_the_span_across_separators_and_case(text, value):
+    ((s, e, k, _),) = detect.find_spans(text)
+    assert fx.value_drop_key([(1, text)], 1, value, "x") == ((1, s, e), k)
+
+
+def test_value_drop_key_off_the_page_keys_on_the_value_and_uses_the_cache():
+    assert fx.value_drop_key([(1, "Nothing here")], 1, SSN, "ssn") == ((1, "value", SSN.replace("-", "")), "ssn")
+    text = "Card " + CARD
+    cache = {}
+    ((s, e, _, _),) = detect.find_spans(text)
+    assert fx.value_drop_key([(1, text)], 1, CARD, "card", cache)[0] == (1, s, e) and 1 in cache
+    cache[1] = []  # a cached page is not scanned again
+    assert fx.value_drop_key([(1, text)], 1, CARD, "card", cache)[0] == (1, "value", CARD)
+
+
+def test_count_drop_counts_once_per_key_and_every_time_without_one():
+    dropped, seen = {}, set()
+    for key in ((1, 0, 5), (1, 0, 5), None, None):
+        fx.count_drop(dropped, seen, key, "account")
+    assert dropped == {"account": 3} and seen == {(1, 0, 5)}
+
+
+# An IBAN another span hid whole (an e-mail address running on from it; a password's value, though a held file never
+# reaches extraction) rides on that span as a tuple extra (detect._with_ibans): scan counts both, and so does a value
+# dropped on that span. IBAN: the IBAN registry's published example, not a real account.
+IBAN_MAIL = "GB82WEST12345698765432@example.com"
+
+
+def test_drop_key_names_an_iban_a_span_carries():
+    spans = detect.find_spans(f"Ref {IBAN_MAIL}")
+    assert detect.counts(spans) == {"email": 1, "iban": 1}
+    ((s, e, _, _),) = spans
+    assert fx.drop_key(1, (s + 2, s + 9), spans) == ((1, s, e), ("email", "iban"))
+    dropped, seen = {}, set()
+    for _ in range(2):  # two candidates on the one hidden value: counted once, both kinds, as scan counts them
+        fx.count_drop(dropped, seen, *fx.drop_key(1, (s, e), spans))
+    assert dropped == {"email": 1, "iban": 1} and seen == {(1, s, e)}
+    held = detect.find_spans("password: GB82WEST12345698765432")
+    assert fx.drop_key(1, (12, 20), held) == ((1, 0, 32), ("password", "iban"))
+
+
+def test_an_offered_value_on_a_carrying_span_drops_both_kinds():
+    text = f"Ref   {IBAN_MAIL}\n"
+    spans = detect.find_spans(text)
+    ex = fx.Extraction(_one("ref", ["ref"]), pages=[(1, text)])
+    ex.offer("g", None, None, "v", "ref", "GB82WEST1234", 1, "Ref", "x", (6, 18), spans=spans)
+    assert ex.records() == [] and ex.dropped == detect.counts(spans) == {"email": 1, "iban": 1}
+
+
+def test_value_drop_key_names_an_iban_a_span_carries():
+    text = f"Ref {IBAN_MAIL}"
+    ((s, e, _, _),) = detect.find_spans(text)
+    assert fx.value_drop_key([(1, text)], 1, IBAN_MAIL, "email") == ((1, s, e), ("email", "iban"))
+
+
+def test_value_drop_key_prefers_an_ssn_that_carries_an_iban():
+    # two spans of one hidden value read as the model's value: the SSN piece wins even when it carries an IBAN's
+    # count, which makes its kind a tuple only after the choice
+    text = "Ref 12345" + SSN.replace("-", "")
+    whole = (4, len(text))
+    cache = {1: [(4, 9, "account", detect._Piece("[ACCOUNT]", whole)),
+                 (9, len(text), "ssn", detect._Piece("[SSN]", whole, True, ("iban",)))]}
+    assert fx.value_drop_key([(1, text)], 1, text[4:], "x", cache) == ((1, *whole), ("ssn", "iban"))
+
+
+def test_count_drop_counts_each_kind_of_a_tuple_once():
+    dropped, seen = {}, set()
+    fx.count_drop(dropped, seen, (1, 0, 5), ("password", "iban"))
+    fx.count_drop(dropped, seen, (1, 0, 5), ("password", "iban"))
+    fx.count_drop(dropped, seen, None, ("email", "iban", "iban"))  # an address over two IBANs
+    assert dropped == {"password": 1, "iban": 3, "email": 1}

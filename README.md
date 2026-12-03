@@ -3,8 +3,9 @@
 Local-only document intake for working with an AI assistant without it seeing your documents.
 
 Documents land in an inbox folder. doc-intake reads each one on your machine, counts what its
-detectors find (card, account and routing numbers, SSNs, keys, passwords, 2FA codes, ...) without
-printing a value, holds files that carry secret material, spots exact and near duplicates, and
+detectors find (card, account and routing numbers, IBANs, SSNs, keys, passwords, PINs, 2FA codes,
+card security codes, ...) without printing a value, holds files that carry secret material, spots
+exact and near duplicates, and
 pulls out only the fields a profile allows. You preview those fields and approve them with a click
 on your own desktop; only then can the assistant read them, and every read is logged.
 

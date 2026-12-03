@@ -3,12 +3,13 @@ run through cli.main on a throwaway root. Fake data only; conftest's fresh_confi
 each test, and its no_real_dialog stands in for the desktop click."""
 import json
 import os
+import re
 import stat
 
 import pytest
-from helpers import ACCOUNT, CARD, FAKES, SSN
+from helpers import ACCOUNT, CARD, FAKES, SSN, drop, run
 
-from doc_intake import CFG, cli, llm, places, reader, tasks
+from doc_intake import CFG, cli, detect, llm, places, reader, tasks
 from doc_intake.cli import ConfigError
 from doc_intake.scan import NO_PROFILE
 
@@ -499,6 +500,80 @@ def test_privacy_terms_file_removed_after_load(tmp_path, monkeypatch, capsys):
     assert "secret word" not in (o.out + o.err).lower()
 
 
+def test_labels_prints_a_cut_span_once_as_its_ssn(rec, capsys):
+    """An SSN fused onto an account number is cut out of the account's span (account, ssn pieces). fields --labels
+    prints that span once, at its own column and length, as ssn: a line per piece would show where the SSN sits."""
+    fused = "12345" + SSN
+    drop(rec, "acct.txt", f"Example Co\nAcct {fused}\nAmount due $5.00\n")
+    assert run(["fields", "--task", "invoice", "--labels", "inbox/acct.txt"]) == 0
+    out = capsys.readouterr().out
+    hits = [ln for ln in out.splitlines() if ": detector " in ln]
+    assert len(hits) == 1, hits
+    assert " line 2 col 6: detector ssn after " in hits[0] and f"; length {len(fused)};" in hits[0]
+    assert not any(d in out for d in (SSN, SSN.replace("-", ""), "12345", "4086", "531"))
+
+
+def _hit_lines(out):
+    return [ln for ln in out.splitlines() if ": detector " in ln]
+
+
+def _no_digits_but_place_and_length(lines):
+    """No digit in a --labels hit line but its page, line, column and length (and the fixed "within 60 chars")."""
+    fixed = r"p\.\d+ line \d+ col \d+|length \d+|within 60 chars"
+    return not any(re.search(r"\d", re.sub(fixed, "", ln)) for ln in lines)
+
+
+def test_labels_prints_a_cut_itin_once_as_its_itin(rec, capsys):
+    """An ITIN fused onto an account number: the cut span is printed once, as itin, at the account's column."""
+    itin = "912" + "-70-" + "1234"  # made up: 9xx area, group 70
+    fused = "12345" + itin
+    drop(rec, "acct.txt", f"Example Co\nAcct {fused}\nAmount due $5.00\n")
+    assert run(["fields", "--task", "invoice", "--labels", "inbox/acct.txt"]) == 0
+    hits = _hit_lines(capsys.readouterr().out)
+    assert len(hits) == 1 and " line 2 col 6: detector itin after " in hits[0], hits
+    assert f"; length {len(fused)};" in hits[0] and _no_digits_but_place_and_length(hits), hits
+
+
+def test_labels_prints_a_cut_span_and_an_ordinary_span_on_one_page(rec, capsys):
+    """A cut span (an SSN fused onto an account) and an ordinary card span on one page: one line each, no digits."""
+    fused = "12345" + SSN
+    drop(rec, "two.txt", f"Example Co\nAcct {fused}\nCard {CARD}\nAmount due $5.00\n")
+    assert run(["fields", "--task", "invoice", "--labels", "inbox/two.txt"]) == 0
+    out = capsys.readouterr().out
+    hits = _hit_lines(out)
+    assert len(hits) == 2, hits
+    assert " line 2 col 6: detector ssn after " in hits[0] and f"; length {len(fused)};" in hits[0], hits
+    assert " line 3 col 6: detector card after " in hits[1] and f"; length {len(CARD)};" in hits[1], hits
+    assert _no_digits_but_place_and_length(hits), hits
+    assert not any(d in out for d in (SSN, CARD, "12345", "4086", "1111"))
+
+
+def test_labels_hits_lists_a_non_tiling_group_as_is():
+    """Pieces sharing a whole that don't cover it exactly (_chained's stretches of one chain link, with a span of
+    another kind between them) are listed one by one, as they are: no whole is made up."""
+    whole = (10, 21)
+    spans = [(10, 13, "ssn", detect._Piece("[SSN]", whole, False)), (13, 17, "drivers-license", "[DRIVERS-LICENSE]"),
+             (17, 21, "ssn", detect._Piece("[SSN]", whole, False))]
+    assert tasks.labels_hits(spans) == [(10, 13, "ssn"), (13, 17, "drivers-license"), (17, 21, "ssn")]
+
+
+def test_labels_hits_a_tiling_group_without_an_ssn_keeps_its_kind():
+    """A whole cut into pieces none of which is an ssn or itin is printed once, as the first piece's kind."""
+    whole = (0, 12)
+    spans = [(0, 5, "account", detect._Piece("[ACCOUNT]", whole, True)),
+             (5, 12, "long-number", detect._Piece("[NUMBER]", whole, False)), (20, 24, "card", "[CARD]")]
+    assert tasks.labels_hits(spans) == [(0, 12, "account"), (20, 24, "card")]
+
+
+def test_labels_hits_on_real_spans_never_splits_a_cut_span():
+    """Through find_spans: a fused SSN cut out of an account, then a chain, then a card. The cut span comes back
+    whole as ssn; every hit lies inside the text and no two overlap."""
+    text = "Acct 12345" + SSN + " Ref " + SSN + "-" + "273" + "-81-" + "6495" + " Card " + CARD
+    hits = tasks.labels_hits(detect.find_spans(text))
+    assert hits[0] == (5, 5 + len("12345" + SSN), "ssn"), hits
+    assert all(a[1] <= b[0] for a, b in zip(hits, hits[1:])) and hits[-1][2] == "card", hits
+
+
 def test_labels_names_only_known_mail_headers():
     """fields --labels says which mail header a detector hit sits in, but a "Word:" line that isn't a known header
     is document text (a name before a colon), so it shows as "other", never the word."""
@@ -510,3 +585,20 @@ def test_labels_names_only_known_mail_headers():
     assert tasks.mail_header_of(lines, 4) is None  # past the blank line: body, not headers
     assert tasks.mail_header_of(["FROM: shop@example.com"], 0) == "FROM"  # matched without regard to case
 
+
+
+def test_labels_names_an_iban_a_span_carries(rec, capsys):
+    """An IBAN an e-mail address runs on from: one span, at its place, named email+iban (scan counts both)."""
+    iban = "GB82WEST12345698765432"  # the IBAN registry's published example, not a real account
+    drop(rec, "wire.txt", f"Example Co\nRef {iban}@example.com\nAmount due $5.00\n")
+    assert run(["fields", "--task", "invoice", "--labels", "inbox/wire.txt"]) == 0
+    out = capsys.readouterr().out
+    hits = _hit_lines(out)
+    assert len(hits) == 1 and " line 2 col 5: detector email+iban after " in hits[0], hits
+    assert _no_digits_but_place_and_length(hits) and iban not in out and "WEST" not in out, hits
+
+
+def test_labels_hits_names_carried_kinds_and_keeps_others():
+    spans = detect.find_spans("password: GB82WEST12345698765432 and " + CARD)
+    assert tasks.labels_hits(spans)[0] == (0, 32, "password+iban")
+    assert tasks.labels_hits(spans)[1][2] == "card"

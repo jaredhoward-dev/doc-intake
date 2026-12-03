@@ -77,7 +77,11 @@ def missing_fields(prof, records, plans):
     return out
 
 
-def _apply_model(prof, wanted, cands, records, plans, dropped, src_of_page):
+def _apply_model(prof, wanted, cands, records, plans, dropped, src_of_page, pages=(), seen=None):
+    """Keep the local model's candidates for the fields asked for; a sensitive one is dropped and counted once per
+    hidden value (fields.value_drop_key), sharing seen with the extraction of the same document."""
+    seen = set() if seen is None else seen
+    spans = {}  # page -> find_spans, filled on the first sensitive value on that page
     allowed = {(f["group"], f["name"]): f["type"] for f in prof.get("fields", [])}
     want = {(w["group"], w["plan"], w["field"]) for w in wanted}
     added = 0
@@ -92,7 +96,7 @@ def _apply_model(prof, wanted, cands, records, plans, dropped, src_of_page):
         value = fx.normalize(ftype, value)
         kind = fx.sensitive(value, field)
         if kind:
-            dropped[kind] = dropped.get(kind, 0) + 1
+            fx.count_drop(dropped, seen, *fx.value_drop_key(pages, pno, value, kind, spans))
             continue
         records.append({"group": g, "plan": plan, "row": None, "field": field, "value": value,
                         "file": src_of_page, "page": pno, "label": "local model"})
@@ -146,7 +150,7 @@ def cmd_labels(prof, args, out=print):
         out(f"  dates in the redacted text, in order: {', '.join(kinds) or 'none'}; scan's document date: "
             + ("none" if not dd else ("far-future" if dd > soon.isoformat() else "past or near")))
         for pno, text in doc["pages"]:
-            for st, en, kind, _ in detect.find_spans(text):
+            for st, en, kind in labels_hits(detect.find_spans(text)):
                 ls = text.rfind("\n", 0, st) + 1
                 near = text[max(0, st - 60):min(len(text), en + 60)]
                 ln_no = text.count(chr(10), 0, st)
@@ -176,6 +180,46 @@ def cmd_labels(prof, args, out=print):
         uncapped.file_done()
     uncapped.note(out)
     return 0
+
+
+def labels_hits(spans):
+    """For --labels: [(start, end, kind)], one per span. The pieces a span was cut into (a fused SSN cut out of an
+    account number by detect._split_absorbed: _Pieces sharing the span's whole, together covering it exactly) are put
+    back together as the whole span, as ssn or itin when a piece is one: a line per piece would show, by its column
+    and length, where the SSN sits in the number. Any other span, a piece whose group doesn't cover its whole
+    included (_chained's stretches of a chain), is listed as it is. A span carrying other values' counts (an IBAN a
+    password's span hid whole: a tuple extra, detect._with_ibans) is one line at its place, naming each kind
+    (password+iban), as scan counts both."""
+    groups, carried = {}, {}
+    for st, en, kind, tag in spans:
+        if getattr(tag, "whole", None) is not None:
+            groups.setdefault(tag.whole, []).append((st, en, kind))
+            if isinstance(getattr(tag, "extra", None), tuple):
+                carried.setdefault(tag.whole, []).extend(tag.extra)
+
+    def named(whole, kind):
+        return "+".join([kind, *carried.get(whole, ())])
+
+    def tiles(whole, parts):
+        pos = whole[0]
+        for st, en, _ in parts:
+            if st != pos:
+                return False
+            pos = en
+        return pos == whole[1]
+
+    out, done = [], set()
+    for st, en, kind, tag in spans:
+        whole = getattr(tag, "whole", None)
+        if whole is None:
+            out.append((st, en, kind))
+        elif not tiles(whole, groups[whole]):
+            out.append((st, en, named(whole, kind) if isinstance(getattr(tag, "extra", None), tuple) else kind))
+        elif whole not in done:
+            done.add(whole)
+            kinds = [k for _, _, k in groups[whole]]
+            out.append((whole[0], whole[1], named(whole, next((k for k in kinds if k in ("ssn", "itin")), kinds[0]))))
+    return out
 
 
 def column_below(ftype, lines, i, start, end, most=12):
@@ -262,7 +306,8 @@ def cmd_fields(args, out=print):
         src, sha = rel(p), places.sha256(p)
         rejs = [x for x in carried if x.get("sha256") == sha]  # values the user marked wrong (wrong) stay out
         rejected += [x for x in rejs if x not in rejected]
-        records, dropped, plans = _extract_doc(prof, doc["pages"], src, rejs)
+        seen = set()  # the document's hidden values counted so far: each counts once across every pass
+        records, dropped, plans = _extract_doc(prof, doc["pages"], src, rejs, seen)
         where, _ = reader.run_bounded(locate.locate_values, p, reader.sniff(p), doc["pages"], records)
         for i, r in enumerate(records):
             r.pop("span", None)
@@ -272,7 +317,7 @@ def cmd_fields(args, out=print):
         if args.llm:
             red_pages = [(n, detect.redact(t)[0]) for n, t in doc["pages"]]
             cands, status = llm.fill_fields(red_pages, wanted, model)
-            _apply_model(prof, wanted, cands, records, plans, dropped, src)
+            _apply_model(prof, wanted, cands, records, plans, dropped, src, doc["pages"], seen)
             records[:] = [r for r in records if not any(_is_rejected(r, x, doc["pages"], prof) for x in rejs)]
             task["model"] = status
             wanted = missing_fields(prof, records, plans)
@@ -351,24 +396,26 @@ def _is_rejected(rec, rej, pages, prof=None):
     return fx.is_rejected(rec, rej, pages, _ftype(prof, rec) if prof else None)
 
 
-def _extract_doc(prof, pages, src, rejs):
+def _extract_doc(prof, pages, src, rejs, seen=None):
     """fx.extract over one document's pages, with the values the user marked wrong kept out: each rejection goes to
     the extractor, which turns the rejected candidate away before ranking, so the field takes its next-best
     candidate or, when there is none, is missing. A record that still matches a rejection, or that lands on a
     detector's region of the text, is dropped (and the second counted, as fields does): defence in depth, so a
-    rejection can never let a marked or sensitive value through."""
+    rejection can never let a marked or sensitive value through. seen (fields.extract's): the hidden values counted
+    so far, shared by both passes and the caller's later ones, so one value several records reach counts once."""
+    seen = set() if seen is None else seen
     if not rejs:
-        return fx.extract(prof, pages, src, keep_span=True)
-    records, dropped, plans = fx.extract(prof, pages, src, keep_span=True, rejected=rejs)
+        return fx.extract(prof, pages, src, keep_span=True, seen=seen)
+    records, dropped, plans = fx.extract(prof, pages, src, keep_span=True, rejected=rejs, seen=seen)
     spans = {n: detect.find_spans(t) for n, t in pages}
     keep = []
     for r in records:
         if any(_is_rejected(r, x, pages, prof) for x in rejs):
             continue
         sp = r.get("span")
-        kind = next((k for s, e, k, _ in spans.get(r["page"], []) if sp and sp[0] < e and s < sp[1]), None)
-        if kind:
-            dropped[kind] = dropped.get(kind, 0) + 1
+        got = fx.drop_key(r["page"], sp, spans.get(r["page"], [])) if sp else None  # as fields.offer keys and picks
+        if got:
+            fx.count_drop(dropped, seen, *got)
             continue
         keep.append(r)
     return keep, dropped, plans

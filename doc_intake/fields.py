@@ -673,8 +673,69 @@ def is_rejected(rec, rej, pages, ftype=None):
     return bool(was) and was.casefold() == str(rec.get("value") or "").casefold()
 
 
+def drop_key(page, span, spans):
+    """(key, kind) of the hidden value that span (a candidate's offsets in its page's text) lands on, or None when it
+    overlaps no detector span. The key is (page, start, end) of the detector span, or of the span it was cut from
+    for a piece of one (a fused SSN cut out of an account span, detect._Piece): one hidden value, one key. An SSN or
+    ITIN among the spans it overlaps is the one counted, and its kind is an SSN's or ITIN's when any piece of that
+    span is one, so which piece a candidate reached first doesn't change what the value counts as. When that span
+    carries other values' counts (an IBAN it hid whole: a tuple extra, detect._with_ibans), kind is a tuple, the
+    span's own kind first, so count_drop counts each once, as scan does."""
+    whole = [(*getattr(t, "whole", (s, e)), k) for s, e, k, t in spans]
+    hit = [h for h, (s, e, _, _) in zip(whole, spans) if span[0] < e and s < span[1]]
+    if not hit:
+        return None
+    s, e, k = next((h for h in hit if h[2] in ("ssn", "itin")), hit[0])
+    k = next((x[2] for x in whole if x[:2] == (s, e) and x[2] in ("ssn", "itin")), k)
+    return (page, s, e), _with_carried(k, [t for x, (_, _, _, t) in zip(whole, spans) if x[:2] == (s, e)])
+
+
+def _with_carried(kind, tags):
+    """kind, or (kind, *carried) when tags (of one hidden value's spans) carry other values' counts as a tuple extra
+    (an IBAN a password's span hid whole)."""
+    carried = tuple(x for t in tags if isinstance(getattr(t, "extra", None), tuple) for x in t.extra)
+    return (kind, *carried) if carried else kind
+
+
+def value_drop_key(pages, page, value, kind, cache=None):
+    """(key, kind) for a sensitive value with no spot of its own (the local model's): the detector span on its page
+    that reads as the same value (letters and digits, case ignored), so a model candidate on a value the extractor
+    already counted counts nothing, else a key of the page and the value itself (held in memory only, never
+    written) so several candidates on one value count once. cache: page -> its find_spans, kept by the caller so
+    a model that returns many sensitive values scans each page once. An SSN or ITIN among the matching spans is the
+    one returned; kind is a tuple when that span carries other values' counts (_with_carried)."""
+    norm = lambda x: re.sub(r"[\W_]", "", str(x)).casefold()  # noqa: E731
+    want = norm(value)
+    if not want:
+        return (page, "value", want), kind
+    text = dict(pages).get(page, "")
+    cache = {} if cache is None else cache
+    if page not in cache:
+        cache[page] = detect.find_spans(text)
+    hit = []
+    for s, e, k, t in cache[page]:
+        ws, we = getattr(t, "whole", (s, e))
+        if want in (norm(text[s:e]), norm(text[ws:we])):
+            hit.append(((page, ws, we), k, t))
+    if hit:  # an SSN or ITIN first, chosen by the span's own kind before any carried counts make it a tuple
+        key, k, t = next((h for h in hit if h[1] in ("ssn", "itin")), hit[0])
+        return key, _with_carried(k, [t])
+    return (page, "value", want), kind
+
+
+def count_drop(dropped, seen, key, kind):
+    """Count one dropped value of kind in dropped, once per key in seen (no key: always counted). kind may be a tuple
+    (drop_key's, for a span carrying other values' counts): each of its kinds is counted once."""
+    if key is not None:
+        if key in seen:
+            return
+        seen.add(key)
+    for k in (kind if isinstance(kind, tuple) else (kind,)):
+        dropped[k] = dropped.get(k, 0) + 1
+
+
 class Extraction:
-    def __init__(self, prof, rejected=(), pages=()):
+    def __init__(self, prof, rejected=(), pages=(), seen=None):
         self.prof = prof
         self.rejected = list(rejected)  # values the user marked wrong (is_rejected): never kept, so the next one wins
         self.pages = list(pages)
@@ -685,13 +746,18 @@ class Extraction:
         # document dates (when the money moved): never a renewal or expiry date, never more than 60 days ahead
         self.doc_dates = {(f["group"], f["name"]) for f in prof.get("fields", []) if f.get("document_date")}
         self.rows = {}        # field name -> rows taken so far ("each" fields)
-        self.dropped_at = set()  # spans already counted in dropped: one sensitive value counts once
+        # hidden values already counted in dropped (drop_key): one sensitive value counts once. A caller's set is
+        # shared, so a later pass over the same document (tasks._extract_doc, the local model's) doesn't count it again
+        self.dropped_at = set() if seen is None else seen
 
     def offer(self, group, plan, row, field, ftype, value, page, label, src, span=None, spans=(), rank=0, order=0):
         """Consider one candidate value; keep it when it beats the field's current one. Returns False only when the
-        user marked this value wrong (a rejection), so a rule that takes its first find goes on to the next."""
+        user marked this value wrong (a rejection), so a rule that takes its first find goes on to the next; True
+        otherwise, whether the value was kept or refused for any other reason (a field outside the allowlist, a
+        detector region, a slice of a longer number, a failed check, a sensitive value, a better candidate already
+        held). True means "this find is settled", not "kept": callers test `is not False`."""
         if (group, field) not in self.allowed:
-            return  # allowlist: never a field the profile doesn't name
+            return True  # allowlist: never a field the profile doesn't name
         text = dict(self.pages).get(page)
         if ftype == "usage" and span and text is not None:
             # a column's slice can cut a reading out of a longer number ("...901 kWh"): match again on the page, where
@@ -700,19 +766,16 @@ class Extraction:
             # type gets: the value matched the type where it was found, and the detectors below still run.
             m = _RX["usage"].match(text, span[0])
             if not m:
-                return
+                return True
             value, span = m.group(0), (m.start(), m.end())
         if span and any(span[0] < e and s < span[1] for s, e, _, _ in spans):
-            s, e, k = next((s, e, k) for s, e, k, _ in spans if span[0] < e and s < span[1])
-            if (page, s, e) not in self.dropped_at:  # several labels or rules can reach the same value
-                self.dropped_at.add((page, s, e))
-                self.dropped[k] = self.dropped.get(k, 0) + 1
-            return
+            count_drop(self.dropped, self.dropped_at, *drop_key(page, span, spans))  # several labels or rules reach it
+            return True
         if span and text is not None and ftype not in WHOLE and cut_from_longer(text, span[0], span[1], ftype):
-            return  # a column's slice cut this figure out of a longer number: never a value; the next candidate wins
+            return True  # a column's slice cut this figure out of a longer number: never a value; the next one wins
         value = normalize(ftype, value)
         if not value or (field in VALIDATORS and not VALIDATORS[field](value)):
-            return
+            return True
         if (group, field) in self.doc_dates and not plausible_document_date(value):
             rank += 200  # a far-future date only when no nearer one is found (the preview flags it)
         cand = {"group": group, "plan": plan, "row": row, "field": field, "page": page, "label": label,
@@ -720,16 +783,17 @@ class Extraction:
         if any(is_rejected(cand, r, self.pages, ftype) for r in self.rejected):
             return False  # marked wrong: never kept, so the runner-up wins
         kind = sensitive(value, label)
-        if kind:
-            self.dropped[kind] = self.dropped.get(kind, 0) + 1
-            return
+        if kind:  # sensitive only with its label: the candidate's own spot is the value, when it has one
+            count_drop(self.dropped, self.dropped_at, (page, *span) if span else None, kind)
+            return True
         key = (group, plan, row, field)
         cur = self.values.get(key)
         if cur and (cur["_rank"], cur["_order"]) <= (rank, order):
-            return
+            return True
         self.values[key] = {"group": group, "plan": plan, "row": row, "field": field, "value": value,
                             "file": src, "page": page, "label": label, "_rank": rank, "_order": order,
                             "_span": list(span) if span else None}
+        return True
 
     def records(self, keep_span=False):
         """Records without internals; keep_span adds "span", the value's character offsets in its page's text
@@ -786,11 +850,12 @@ def _heading(prof, line, fields):
     return named or out[:1]
 
 
-def extract(prof, pages, src, keep_span=False, rejected=()):
+def extract(prof, pages, src, keep_span=False, rejected=(), seen=None):
     """pages: [(page number, raw text)]. Returns (records, dropped counts, plans). keep_span: each record also
     carries "span" (see Extraction.records). rejected: values the user marked wrong (tasks.cmd_wrong's rejections,
-    see is_rejected); none is ever returned, and each field takes its next-best candidate instead."""
-    ex = Extraction(prof, rejected, pages)
+    see is_rejected); none is ever returned, and each field takes its next-best candidate instead. seen: a set the
+    hidden values counted in dropped are added to (drop_key), for a later pass over the same document to share."""
+    ex = Extraction(prof, rejected, pages, seen)
     fields = _compile(prof)
     groups = prof.get("groups", {})
     default = prof.get("default_group") or next(iter(groups))

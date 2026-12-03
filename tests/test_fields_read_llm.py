@@ -215,6 +215,22 @@ def test_extract_requires_pages(rec):
     assert tasks.parse_pages("1-3,5") == [1, 2, 3, 5]
 
 
+@pytest.mark.parametrize("body, kind", [
+    ("Receipt\nPassword: hunter22\nTotal $12.00\n", "password"),
+    ("Receipt\nYour PIN is 4821\nTotal $12.00\n", "pin"),
+    ("Receipt\nCard ending 1111\nCVV: 123\nTotal $12.00\n", "card-code"),  # held like a PIN
+])
+def test_fields_and_extract_refuse_a_held_kind(rec, capsys, body, kind):
+    existing(rec, "Receipts/r.txt", body)
+    assert run(["fields", "--task", "receipt", "Receipts/r.txt"]) == 2
+    assert run(["extract", "Receipts/r.txt", "--pages", "1"]) == 2
+    err = capsys.readouterr().err
+    assert err.count("holds secret material") == 2 and f"{kind} 1" in err
+    assert "hunter22" not in err and "4821" not in err and "CVV: 123" not in err
+    assert not (rec / STATE / "tasks").exists() or not any((rec / STATE / "tasks").iterdir())
+    assert not (rec / STATE / "extracts").exists() or not any((rec / STATE / "extracts").iterdir())
+
+
 def test_extract_redacts_named_pages_and_gates_read(rec, capsys):
     drop(rec, "multi.txt", f"page one SSN {SSN}\fpage two card {CARD}\fpage three secret-free")
     assert run(["extract", f"{INBOX}/multi.txt", "--pages", "1-2"]) == 0
@@ -452,6 +468,35 @@ def test_a_model_value_equal_to_a_rejected_one_is_removed(rec, monkeypatch, mode
     got = [r["value"] for r in task["values"] if r["field"] == "total"]
     assert got == ([model_value] if kept else [])
     assert ("receipt.total" in task["missing"]) is not kept
+
+
+@pytest.mark.parametrize("times", [1, 2])
+@pytest.mark.parametrize("text, value, kind", [
+    (f"Invoice #   {CARD}\nAmount due   $10.00\n", CARD, "card"),         # fields already counted it
+    (f"Invoice\nAmount due   $10.00\nNote {SSN}\n", SSN, "ssn"),           # on the page, no field reached it
+    ("Invoice\nAmount due   $10.00\n", SSN, "ssn"),                         # not on the page at all
+])
+def test_model_candidates_on_one_hidden_value_count_once(rec, monkeypatch, capsys, text, value, kind, times):
+    """fields --llm: the local model (faked here) hands back one sensitive value, once or twice, for a missing
+    field. It is dropped, counted once for the document (once with the extractor's own count when fields reached
+    the same value first: a card under "Invoice #" gives card 1), and never reaches the task file or the output."""
+    def fake_fill(pages, wanted, model, call=None):
+        return [(1, "invoice", None, "invoice_number", value)] * times, "ok"
+
+    monkeypatch.setattr(llm, "fill_fields", fake_fill)
+    drop(rec, "inv.txt", text)
+    capsys.readouterr()
+    assert run(["fields", "--task", "invoice", f"{INBOX}/inv.txt", "--llm", "--model", "m"]) == 0
+    out = capsys.readouterr()
+    (t,) = (rec / STATE / "tasks").iterdir()
+    task = json.loads(t.read_text())
+    assert task["dropped"] == {kind: 1}
+    assert "invoice_number" not in {r["field"] for r in task["values"]}
+    assert f"1 dropped as sensitive ({kind} 1)" in out.out
+    digits = value.replace("-", "")
+    for piece in (value, digits, digits[-4:]):
+        assert piece not in t.read_text() and piece not in out.out + out.err
+
 
 # ---------------------------------------------------------------- near-duplicates, model titles, guessed dates
 _WORDS = ("garden shed plan notes about the north fence the gate hinge oil the paint colors the compost bin "

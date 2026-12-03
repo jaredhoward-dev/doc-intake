@@ -1,9 +1,10 @@
 """Screening the inbox: type, pages, sensitive counts, secret material held, exact and near duplicates, routing.
 
 screen() reads one inbox file in a bounded child, counts what the detectors find (never values), holds a file
-with secret material (passwords, keys, 2FA codes) in the inbox's .held/ folder, matches it against the records'
-sha256 and text fingerprints, and asks the host's route hook where it would go. cmd_scan runs it over the whole
-inbox and prints a table of names, types, page counts, detector counts, destinations and suggested names.
+with secret material (passwords, PINs, card security codes, keys, 2FA codes) in the inbox's .held/ folder, matches
+it against the records' sha256 and text fingerprints, and asks the host's route hook where it would go. cmd_scan
+runs it over the whole inbox and prints a table of names, types, page counts, detector counts, destinations and
+suggested names.
 
 --llm-names: for unknown or generic documents, a short title from the local model, kept only when safe_title
 passes it (2-6 plain words, no long number, nothing a detector flags, no private term, no word that follows a

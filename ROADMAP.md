@@ -23,10 +23,15 @@
 - Done: side-by-side boxes on scanned forms (a Truth in Lending box: five figures in a row under
   their headers) with the opt-in `box_row` key ([docs/profiles.md](docs/profiles.md)); still to be
   confirmed on real scans.
-- More detectors and profiles, each with fake fixtures. Done so far: card numbers in dotted groups;
-  an SSN-shaped group glued to a card run or a plain 10+ digit number; extraction refuses a figure cut out of a
+- More detectors and profiles, each with fake fixtures. Done so far: card numbers in dotted groups,
+  and in groups split by `/`, `_`, `,`, `|`, any dash or whitespace, or one group per line;
+  an SSN-shaped group glued to a card run or a plain 10+ digit number by a dash, or fused with no separator
+  onto digits (any run), or in a dash-joined chain of such shapes, and counted as an SSN even when an account or
+  card span hides it whole; an SSN or ITIN split by a space, dot, slash or spaced dash, a labelled EIN
+  split by a space or dot, and a routing number a dash touches; extraction refuses a figure cut out of a
   longer number; a `utility_bill` example profile and route, with a `usage` type for
-  its meter reading.
+  its meter reading; a labelled card security code (CVV, CVC, CID, ...), held like a PIN; an IBAN,
+  compact or grouped, checked by its country's length and mod-97, hidden whole as `[IBAN]`.
 - Done: a `doctor` command that checks the config, tools, memory cap and model without reading a
   document ([docs/cli.md](docs/cli.md)).
 - Done: a review-page option to mark a value wrong, which re-runs fields for that document: the page shows a

@@ -9,7 +9,7 @@ import pytest
 
 import host
 from doc_intake import places, preview, tasks
-from helpers import ACCOUNT, FAKES, drop, run
+from helpers import ACCOUNT, CARD, FAKES, drop, run
 
 TASKS = (host.STATE, "tasks")
 
@@ -305,8 +305,8 @@ def test_a_next_candidate_on_a_detector_region_is_dropped(rec, capsys, monkeypat
     from doc_intake import fields as fx
     real = fx.extract
 
-    def fake(prof, pages, src, keep_span=False, rejected=()):
-        recs, dropped, plans = real(prof, pages, src, keep_span, rejected)
+    def fake(prof, pages, src, keep_span=False, rejected=(), seen=None):
+        recs, dropped, plans = real(prof, pages, src, keep_span, rejected, seen)
         if rejected:  # the re-read with the rejection: hand back the account number's spot as the total
             s = TWO_TOTALS.index(ACCOUNT)
             for r in recs:
@@ -582,3 +582,136 @@ def test_value_spot():
     assert fx.value_spot("Paid to Example Co", None, "Ex") is None  # under three characters: too common to place
     assert fx.value_spot("Paid to Example Co", None, "Other Co") is None
     assert fx.value_spot("Paid to Example Co", None, None) is None
+
+
+FUSED = TWO_TOTALS.replace(f"Account {ACCOUNT}", "Account 12345" + "531" + "-72-" + "4086")  # made-up SSN, fused
+
+
+def test_a_next_candidate_on_a_fused_ssn_is_dropped_as_an_ssn(rec, capsys, monkeypatch):
+    """The extract path (_extract_doc with a rejection) counts a value on a fused SSN cut out of an account span as one
+    ssn, as fields does, and the value never reaches the task file or the output."""
+    from doc_intake import fields as fx
+    real = fx.extract
+    value = FUSED.split("Account ")[1].split("\n")[0]
+    ssn = value[5:]
+
+    def fake(prof, pages, src, keep_span=False, rejected=(), seen=None):
+        recs, dropped, plans = real(prof, pages, src, keep_span, rejected, seen)
+        if rejected:  # the re-read with the rejection: hand back the fused value's spot as the total
+            s = FUSED.index(value)
+            for r in recs:
+                if r["field"] == "total":
+                    r.update(value=value, span=[s, s + len(value)], label="total")
+        return recs, dropped, plans
+
+    drop(rec, "fused.txt", FUSED)
+    assert run(["fields", "--task", "receipt", "inbox/fused.txt"]) == 0
+    (t,) = _tasks(rec)
+    before = _load(t)["dropped"]
+    monkeypatch.setattr(fx, "extract", fake)
+    capsys.readouterr()
+    assert _wrong([t.name, "--doc", "1", "--field", "total"]) == 0
+    out = capsys.readouterr()
+    after = _load(t)
+    added = {k: n - before.get(k, 0) for k, n in after["dropped"].items() if n != before.get(k, 0)}
+    assert added == {"ssn": 1}, (before, after["dropped"])
+    for piece in (ssn, ssn.replace("-", ""), ssn[-4:]):
+        assert piece not in t.read_text() and piece not in out.out + out.err
+
+
+@pytest.mark.parametrize("text, kind", [(TWO_TOTALS, "account"), (FUSED, "ssn")])
+def test_two_records_on_one_hidden_value_count_once(rec, capsys, monkeypatch, text, kind):
+    """The defence-in-depth pass counts one hidden value once, however many records land on it: two fields handed
+    back on the same detector span (or on a fused SSN's two pieces, keyed on the span they were cut from) add one
+    count of its kind, not two, and the value reaches neither the task file nor the output."""
+    from doc_intake import fields as fx
+    real = fx.extract
+    value = text.split("Account ")[1].split("\n")[0]
+    at = text.index(value)
+    halves = [(at, at + 5), (at + 5, at + len(value))] if kind == "ssn" else [(at, at + len(value))] * 2
+
+    def fake(prof, pages, src, keep_span=False, rejected=(), seen=None):
+        recs, dropped, plans = real(prof, pages, src, keep_span, rejected, seen)
+        if rejected:  # the re-read with the rejection: two fields handed back on the one hidden value
+            for r, (s, e) in zip([r for r in recs if r["field"] in ("total", "tax")], halves):
+                r.update(value=text[s:e], span=[s, e])
+        return recs, dropped, plans
+
+    drop(rec, "v.txt", text)
+    assert run(["fields", "--task", "receipt", "inbox/v.txt"]) == 0
+    (t,) = _tasks(rec)
+    before = _load(t)["dropped"]
+    assert {"total", "tax"} <= set(_vals(_load(t)))
+    monkeypatch.setattr(fx, "extract", fake)
+    capsys.readouterr()
+    assert _wrong([t.name, "--doc", "1", "--field", "total"]) == 0
+    out = capsys.readouterr()
+    after = _load(t)
+    added = {k: n - before.get(k, 0) for k, n in after["dropped"].items() if n != before.get(k, 0)}
+    assert added == {kind: 1}, (before, after["dropped"])
+    assert f"{sum(after['dropped'].values())} dropped as sensitive" in out.out
+    digits = value.replace("-", "")
+    for piece in (value, digits, digits[-4:]):
+        assert piece not in t.read_text() and piece not in out.out + out.err
+
+
+# A card under "Invoice #" (fields drops and counts it) and two totals, so marking the first one wrong leaves one.
+INV_CARD = f"""Example Supply Co
+Invoice
+Invoice #   {CARD}
+Invoice date 01/02/2030
+Total      $10.00
+Total      $12.00
+"""
+
+
+def _inv_card_with_model(rec, monkeypatch, replaces=None):
+    """fields --llm on INV_CARD, the local model (faked) handing back the card for invoice_number twice."""
+    from doc_intake import llm
+    monkeypatch.setattr(llm, "fill_fields", lambda pages, wanted, model, call=None: (
+        [(1, "invoice", None, "invoice_number", CARD)] * 2, "ok"))
+    argv = ["fields", "--task", "invoice", "inbox/inv.txt", "--llm", "--model", "m"]
+    assert run(argv + (["--replaces", replaces] if replaces else [])) == 0
+    (t,) = _tasks(rec)
+    return t
+
+
+def test_fields_llm_after_a_value_marked_wrong_counts_the_model_value_once(rec, monkeypatch, capsys):
+    """fields --replaces --llm on a document with a value marked wrong: the extractor (with the rejection) counts
+    the card once, and the model's two candidates on the same card add nothing."""
+    drop(rec, "inv.txt", INV_CARD)
+    assert run(["fields", "--task", "invoice", "inbox/inv.txt"]) == 0
+    (t,) = _tasks(rec)
+    assert _load(t)["dropped"] == {"card": 1}
+    assert _wrong([t.name, "--doc", "1", "--field", "total"]) == 0
+    capsys.readouterr()
+    _inv_card_with_model(rec, monkeypatch, replaces=t.name)
+    out = capsys.readouterr()
+    after = _load(t)
+    assert after["dropped"] == {"card": 1} and after["rejected"]
+    assert "invoice_number" not in _vals(after)
+    assert "1 dropped as sensitive (card 1)" in out.out
+    for piece in (CARD, CARD[-4:]):
+        assert piece not in t.read_text() and piece not in out.out + out.err
+
+
+def test_wrong_loses_a_model_count_merged_into_one_its_rerun_no_longer_reaches(rec, monkeypatch):
+    """Pins a known undercount (docs/followups.md): the model's card was merged into the extractor's key, so the
+    task counts card 1. Should wrong's re-run no longer reach that card (the extractor is faked to say so), wrong
+    takes the extractor's count out and has none for the model, which it never re-runs: the total drops to 0
+    though the model did reach the card. Fixing it needs the merged keys stored per document, which the task
+    file never holds."""
+    from doc_intake import fields as fx
+    drop(rec, "inv.txt", INV_CARD)
+    t = _inv_card_with_model(rec, monkeypatch)
+    assert _load(t)["dropped"] == {"card": 1}
+    real = fx.extract
+
+    def fake(prof, pages, src, keep_span=False, rejected=(), seen=None):
+        recs, dropped, plans = real(prof, pages, src, keep_span, rejected, seen)
+        return recs, ({k: n for k, n in dropped.items() if k != "card"} if rejected else dropped), plans
+
+    monkeypatch.setattr(fx, "extract", fake)
+    assert _wrong([t.name, "--doc", "1", "--field", "total"]) == 0
+    assert _load(t)["dropped"] == {}  # today's behaviour; card 1 would be right
+    assert CARD not in t.read_text()
