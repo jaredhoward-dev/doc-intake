@@ -725,6 +725,8 @@ def test_redaction_leaves_no_fake_value():
     ("Example site\nPassword: hunter22\n", "hunter22"),
     ("Example site\nYour PIN is 4821\n", "4821"),
     ("Card ending 1111\nCVV: 123\n", "CVV: 123"),  # a card security code alone holds the file, as a PIN does
+    ("Card ending 1111\nCVV482\n", "CVV482"),  # glued to its label
+    ("Card ending 1111\nCVC: 4 8 2 1\n", "4 8 2 1"),  # split by single spaces
 ])
 def test_scan_holds_credentials(rec, capsys, body, value):
     drop(rec, "logins.txt", body)
@@ -1764,6 +1766,22 @@ def test_two_labelled_values_survive_the_re_scan(text, want):
     (f"Card {CARD} CVV 123, CVC 1234", "Card [CARD-last4:1111] CVV [SECRET], CVC [SECRET]",
      {"card": 1, "card-code": 2}),
     ("PIN 1234 CVV 123", "[SECRET] CVV [SECRET]", {"pin": 1, "card-code": 1}),
+    # glued to the label: the whole run hidden, so CVV2123 shows none of its digits (CVV2 and 123, or CVV and 2123)
+    ("CVV123", "CVV[SECRET]", {"card-code": 1}),
+    ("cvc1234", "cvc[SECRET]", {"card-code": 1}),
+    ("CVV2123", "CVV[SECRET]", {"card-code": 1}),
+    ("CVC21234", "CVC[SECRET]", {"card-code": 1}),
+    ("CAV2123", "CAV2[SECRET]", {"card-code": 1}),
+    ("CVV2:123", "CVV2:[SECRET]", {"card-code": 1}),
+    ("CVV123.", "CVV[SECRET].", {"card-code": 1}),
+    ("Card CID1234", "Card CID[SECRET]", {"card-code": 1}),
+    # split by single spaces
+    ("CVV: 1 2 3", "CVV: [SECRET]", {"card-code": 1}),
+    ("CVC 1 2 3 4", "CVC [SECRET]", {"card-code": 1}),
+    ("CVV2 1 2 3", "CVV2 [SECRET]", {"card-code": 1}),
+    ("Card security code: 1 2 3", "Card security code: [SECRET]", {"card-code": 1}),
+    ("Visa CSC 1 2 3", "Visa CSC [SECRET]", {"card-code": 1}),
+    (f"Card {CARD} CVV 4 8 2", "Card [CARD-last4:1111] CVV [SECRET]", {"card": 1, "card-code": 1}),
 ])
 def test_labelled_card_security_code_is_hidden_and_held(text, want, counted):
     red, c = detect.redact(text)
@@ -1778,7 +1796,13 @@ def test_labelled_card_security_code_is_hidden_and_held(text, want, counted):
     "CID 123456",  # a customer ID: more than 4 digits
     "CID 12",
     "Acid 123", "CIDR 123", "Ascvv 123",  # the label inside a word
-    "CVV123",  # glued to the label
+    # glued: a longer run, a letter, digit or underscore after it, a decimal or a date, a 5-digit run that isn't
+    # CVV2 or CVC2 and a 4-digit code, and CID or CSC with no card cue
+    "CVV1234567", "CVV123456", "CVV31234", "CVV123A", "CVV123_4", "CVV123.45", "CVV123/30", "CAV212345", "CID1234",
+    "Invoice CSC2030 total", "CVVX123",
+    # split by spaces: too few or too many digits, a gap of two spaces, a decimal or date, no card cue
+    "CVV 1 2", "CVV 1 2 3 4 5", "CVV: 1  2 3", "CVV 1 2 3.5", "CVV 1 2 3/30", "CSC 1 2 3", "Gate security code 1 2 3 4",
+    "Your verification code 1 2 3 4",
     "CVV 123.45", "CVV 12/30", "CSC 123-4567", "CVV 1,234",  # a decimal, a date, a dashed number, a thousands figure
     "Security 1234", "Verification 123",
     # CID, CSC and a bare security or verification code with no card cue near
@@ -1790,7 +1814,6 @@ def test_labelled_card_security_code_is_hidden_and_held(text, want, counted):
     "Verification code: 123 expires in 10 min. Credit your account",
     "Your verification code is 1234. Do not share. Add card to wallet",
     "Your card. Verification code 123",
-    "CVV: 1 2 3",  # digits split by spaces: a documented gap
     "Name   CVV\nJ Doe  x          123",  # a cell outside the label's columns
     # a label's line that isn't a header for the figures below it: prose with a digit, a figure off the label's
     # columns, cells too short to be a code, a pipe table's row holding the word

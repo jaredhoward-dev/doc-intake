@@ -72,6 +72,8 @@ Known gaps, each with what was seen. Fake data only in any example.
   its file when a card word, an expiry or a card number sits near; figures under any `CVV` mention, prose or not,
   are taken as codes (`Total CVV 5 items` over `Amount 123` or ` 100  200`, `Total    CVV` over ` 100    200`), and
   so is a figure after a card on the next line (`Note CVV not stored` over `Visa <card> auth 4821`): hidden and
-  held. Round 15's table rule is kept whole and joined to the later ones (`_card_codes_r15_table`), so no narrowing
-  hides less than it did. Still showing: a code split by spaces (`CVV: 1 2 3`), and a table cell whose column
-  doesn't line up with its `CVV` header with no card on its row (docs/engine.md, Limits).
+  held. A code glued to its label or split by single spaces is found too (`CVV123`, `CVV: 1 2 3`); the cost, a part
+  or model code of exactly that shape (`CVV123`, `CVC1234`) holds its file. Round 15's table rule is kept whole and
+  joined to the later ones (`_card_codes_r15_table`), so no narrowing hides less than it did. Still
+  showing: a code split by wider gaps (`CVV: 1  2 3`), and a table cell whose column doesn't line up with its `CVV`
+  header with no card on its row (docs/engine.md, Limits).

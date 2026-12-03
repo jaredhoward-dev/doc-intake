@@ -42,6 +42,16 @@ _CARD_CODE = re.compile(r"(?i:\b(?:(cvv2?|cvc2?|cav2|card\s+security\s+code"
                         r"|card\s+verification\s+(?:value|code|number))"
                         r"|(cid|csc|security\s+code|verification\s+code))\b)" + _CODE_GAP
                         + r"(\d{3,4})(?!\d)(?![.,/-]\d)")
+# A card security code glued to its label (CVV123, CVC1234, CAV2123), or split by single spaces after it (CVV: 1 2 3,
+# CVC 1 2 3 4): groups as in _CARD_CODE. Glued, a CVV or CVC takes a run of 3 to 5 digits, the run hidden whole
+# (CVV2123 is CVV2 and 123 or CVV and 2123; CVV21234 is CVV2 and 1234) and a 5-digit run only when it starts with
+# the 2 of CVV2 or CVC2; CAV2, CID and CSC take 3 or 4 (_card_codes checks the lengths). No letter, digit or
+# underscore after the run and not the start of a decimal, a date or a dashed number, so a SKU like CVV1234567 or
+# CVV123A stays. Spaced, 3 or 4 single digits with one space between each and no digit after (CVV 1 2 3 4 5 stays).
+_CODE_LABEL = (r"(?i:\b(?:(cvv2?|cvc2?|cav2|card\s+security\s+code|card\s+verification\s+(?:value|code|number))"
+               r"|(cid|csc|security\s+code|verification\s+code))\b)")
+_CARD_CODE_GLUED = re.compile(r"(?i:\b(?:(cvv|cvc|cav2)|(cid|csc)))()(\d{3,5})(?!\w)(?![.,/-]\d)")
+_CARD_CODE_SPACED = re.compile(_CODE_LABEL + _CODE_GAP + r"(\d(?: \d){2,3})(?! ?\d)(?![.,/-]\d)")
 # A card cue: a card word, a card network, an expiry label (not "expires in", a sign-in code's lifetime) or PAN.
 _CARD_CUE = re.compile(r"(?i:\b(?:card(?:holder)?|visa|mastercard|amex|american\s+express|discover\s+card"
                        r"|exp(?:iry)?|expires(?!\s+in\b)|valid\s+thru)\b)|\bDiscover\s+(?:card|network)\b|\bPAN\b")
@@ -1622,7 +1632,9 @@ def _card_codes(text):
     """[(start, end)], sorted and disjoint: each card security code's 3 or 4 digits. A label in _CARD_CODE's group 1
     holds always; one in group 2 only with a card cue (_CARD_CUE, or a card number) within 60 characters, on the
     same line and in the same sentence for "verification code"; a bracketed note naming digits or the back of the
-    card is a cue; a code on the line after its label counts as after it (CVV over 123).
+    card is a cue; a code on the line after its label counts as after it (CVV over 123). A code glued to its label or
+    split by single spaces (_CARD_CODE_GLUED, _CARD_CODE_SPACED) is found by the same label and cue rules and only
+    added: its label still heads a table column as before.
 
     Then the table layout: a header label (_CODE_HEAD: CVV, CVV2, CVC, CVC2, CAV2, and a cued CID or CSC) with no
     code after it on its own line, and its row: the next line below that is neither blank nor a rule (---, |---|,
@@ -1668,6 +1680,16 @@ def _card_codes(text):
         if "\n" not in text[m.start():m.start(4)]:  # a code on the next line: the table rules still look below
             inline.append(m.start())
             coded.append(text.rfind("\n", 0, m.start()) + 1)
+    for m in [*_CARD_CODE_GLUED.finditer(text), *_CARD_CODE_SPACED.finditer(text)]:
+        # glued or spaced: only the code is added, the label stays a table header as before (no rule narrows)
+        if m.re is _CARD_CODE_GLUED and len(m.group(4)) == 5 and \
+                not (m.group(1) and m.group(1).lower() != "cav2" and m.group(4)[0] == "2"):
+            continue  # 5 digits: only the 2 of a glued CVV2 or CVC2 and its 4-digit code
+        note = m.group(3)
+        if m.group(2) and not (note and re.search(r"(?i:digit|back)", note)) and \
+                not cued(m.start(), m.end(), m.group(2).lower().startswith("verification")):
+            continue
+        found.append((m.start(4), m.end(4)))
     # the table layout: one look at each header line and at the row below it, their cells found once
     cards = None
 
