@@ -1552,9 +1552,9 @@ def _card_codes(text):
     """[(start, end)], sorted and disjoint: each card security code's 3 or 4 digits. A label in _CARD_CODE's group 1
     holds always; one in group 2 only with a card cue (_CARD_CUE, or a card number) within 60 characters, on the
     same line and in the same sentence for "verification code"; a bracketed note naming digits or the back of the
-    card is a cue. Then the table layout: a header label (_CODE_HEAD) with no code after it and a lone 3 or 4 digit
-    token on the next non-empty line whose columns overlap the label's, give or take 3. Near-linear: one pass per
-    pattern, bisection."""
+    card is a cue. Then the table layout: a header label (_CODE_HEAD) with no code after it on a header row
+    (_header_row), and each 3 or 4 digit token (_CODE_CELL) on the next non-empty line whose columns overlap the
+    label's, give or take 3: one such token, or each of two or more. Near-linear: one pass per pattern, bisection."""
     found = []
     cues = None
 
@@ -1584,13 +1584,18 @@ def _card_codes(text):
             continue
         found.append((m.start(4), m.end(4)))
         inline.append(m.start())
-    # the table layout: one look at the next non-empty line per header line, its cells found once
-    below = {}
+    # the table layout: one look at each header line and at the next non-empty line below it, their cells found once
+    below, heads = {}, {}
     for m in _CODE_HEAD.finditer(text):
         i = bisect.bisect_left(inline, m.start())
         if (i < len(inline) and inline[i] == m.start()) or (m.group(2) and not cued(m.start(), m.end(), False)):
             continue
         ls = text.rfind("\n", 0, m.start()) + 1
+        if ls not in heads:
+            le = text.find("\n", ls)
+            heads[ls] = _header_row(text[ls:len(text) if le == -1 else le])
+        if not heads[ls]:
+            continue
         if ls not in below:
             k, nxt = text.find("\n", m.end()), None
             while k != -1:
@@ -1621,6 +1626,16 @@ def _card_codes(text):
         if not out or s >= out[-1][1]:
             out.append((s, e))
     return out
+
+
+def _header_row(line):
+    """Whether a line holding a card-code label (_CODE_HEAD) reads as a table's header row: no digit on it outside
+    those labels (the 2 of CVV2), and at least three cells with a letter in each, so the label's cell has two others
+    beside it. A cell is a run of text with no tab and no two spaces in a row (Name   CVV   Exp: three cells; Total
+    CVV 5 items: one, and a digit)."""
+    if re.search(r"\d", _CODE_HEAD.sub("", line)):
+        return False
+    return sum(1 for c in re.finditer(r"\S+(?: \S+)*", line) if re.search(r"[^\W\d_]", c.group())) >= 3
 
 
 def _code_rest(text, shows):
