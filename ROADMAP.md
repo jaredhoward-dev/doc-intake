@@ -23,7 +23,8 @@
 - Done: side-by-side boxes on scanned forms (a Truth in Lending box: five figures in a row under
   their headers) with the opt-in `box_row` key ([docs/profiles.md](docs/profiles.md)); still to be
   confirmed on real scans.
-- More detectors and profiles, each with fake fixtures. Done so far: card numbers in dotted groups, and in groups split by `/`, `_`, `,`, wide or spaced gaps or a line break;
+- More detectors and profiles, each with fake fixtures. Done so far: card numbers in dotted groups,
+  and in groups split by `/`, `_`, `,`, `|`, any dash or whitespace, or one group per line;
   an SSN-shaped group glued to a card run or a plain 10+ digit number by a dash, or fused with no separator
   onto digits (any run), or in a dash-joined chain of such shapes, and counted as an SSN even when an account or
   card span hides it whole; extraction refuses a figure cut out of a
